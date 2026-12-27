@@ -1,6 +1,6 @@
 # LongMorse-Bible — Design Document (`fetch.bible` MVP)
 
-*   **Status:** Proposed (Documentation Only)
+*   **Status:** Implemented (`fetch.bible` MVP)
 *   **Date:** 2026-12-27
 *   **Target Contract:** LongMorse Four-Part Plugin Contract v1 (no core code or schema changes required)
 *   **Deferred Plans:** [Non-Sequential Reading Plans](../plans/reading-plans.md)
@@ -22,9 +22,9 @@ This document defines the **minimum viable `LongMorse-Bible` server plugin**, po
 | :--- | :--- |
 | `GET /v1/healthz` | Returns `200 OK` when ready to serve requests. |
 | `GET /v1/manifest` | Returns `PluginManifest` (`apiVersion: 1`, `id: "bible"`, `requiresAuthenticatedUser: false`, `capabilities: { browse: true, search: true, localExtensions: [], userCleanup: false, workOutline: true, help: true }`, plus `settingsSchema` for canon selection). Supports `ETag` / `If-None-Match` (`304`). |
-| `GET /v1/browse` | Navigates translations grouped by language (honoring `X-LongMorse-Language` priority) and lists each translation as a `libraryEntry: true`, `acquisition: "on-demand"` Work with `editionLabel`, `editionDetail` (year, license, attribution), and `canonicalWorkId: "bible-usx"`. |
+| `GET /v1/browse` | Navigates translations grouped by language (honoring `X-LongMorse-Language` priority) and lists each translation as a `libraryEntry: true`, `acquisition: "on-demand"` Work with `editionLabel`, `editionDetail` (year, license, attribution), and `canonicalWorkId: "bible-usx"`. Also supports drilling into `?node=<trID>` (books) and `?node=<trID>/<book>` (chapter units with `libraryEntry: false`) with zero upstream book requests. |
 | `GET /v1/search` | **Metadata-only search** over the cached `manifest.json` translations (name, abbreviation, language code) and static book titles/codes. Never fetches book XML upstream during search, preventing cold-cache fan-out and keeping latency predictable. |
-| `GET /v1/outline/{workRef...}` | Returns `WorkOutlineResponse` ordering the translation's available books according to the selected canonical book table (groups = books, units = chapters). `nodeId` values are globally unique across the plugin (e.g., `<translationId>/<book>/<chapter>`). |
+| `GET /v1/outline/{workRef...}` | Returns `WorkOutlineResponse` ordering the translation's available books according to the selected canonical book table (groups = books, units = chapters) with **zero upstream book requests** (uses exact chapters from cached USX when already on disk, otherwise static `canon.ChapterCount`). `nodeId` values are globally unique across the plugin (e.g., `<translationId>/<book>/<chapter>`). Unknown `workRef` formats passing `validateRef` return `404`. |
 | `GET /v1/content/{unitId...}` | Fetches (or reads from whole-book LRU disk cache) the translation's USX 3.0 book file, slices the requested chapter via the passage-list document assembler, and returns `Content-Type: application/vnd.longmorse.doc+json` (`LongMorseDocument` `schemaVersion: 1`). |
 | `GET /v1/help` | Serves compiled static `HelpDocument` JSON (`<= 64 KB`, `ETag`/`304`) with **Usage** and **Copyright & Attribution** sections covering `fetch.bible` and supported open/CC licenses. |
 
@@ -70,7 +70,7 @@ Only translations whose `copyright.licenses` entries are all in this allowlist a
 *   `cc-by-nd`
 *   `cc-by-nc-nd`
 
-Translations with missing, empty, or unrecognized license IDs are excluded from `/v1/browse`, `/v1/search`, and `/v1/outline`.
+Translations with missing, empty, unrecognized, or custom non-string license entries are excluded from `/v1/browse`, `/v1/search`, and `/v1/outline`. On the live `manifest.json`, 7 translations (`amh_amh`, `cop_shc`, `eng_leb`, `eng_net`, `nld_nbg`, `spa_rvg`, `swe_fol`) represent `copyright.licenses[].license` as a JSON object rather than a string ID; `LicenseEntry.UnmarshalJSON` tolerates those objects without failing manifest parsing so `AllLicensesAllowed` cleanly filters them out.
 
 ### Default Non-Obsolete Filter & Promoted Translation Ordering
 
@@ -140,7 +140,7 @@ In the MVP, each chapter unit passes a single-element slice `[]PassageRef{{Book:
 *   Transient `429` / `5xx` errors: honor `Retry-After` up to 1 bounded retry within request timeout; otherwise return `503` (or `502` on upstream protocol/XML failure) and `404` on upstream `404`.
 
 ### Bounded Whole-Book LRU Disk Cache & `singleflight`
-*   **Manifest cache:** TTL `24h`, revalidated with `If-None-Match` (`ETag`). Serves last-known-good manifest on transient upstream error.
+*   **Manifest cache:** TTL `24h`, revalidated with `If-None-Match` (`ETag`) only when a parsed manifest is already held in memory. `manifest`, `manifestETag`, and `manifestAt` are updated together inside `singleflight` only after JSON parsing succeeds, and `304` without a cached manifest returns `ErrUnavailable` rather than `(nil, nil)`. Serves last-known-good manifest (with a warning log) on transient upstream error.
 *   **Whole-book cache:** Bounded LRU disk cache (configurable cap, e.g., `256 MB` / `500` book files). Entries written atomically via temp file + rename to prevent partial reads.
 *   **Corrupt or unreadable entries:** Evict and re-fetch once; on disk-full/permission errors, log warning and stream in-memory without crashing.
 *   **`singleflight` isolation:** Wrap upstream fetches in a detached context bounded by the upstream timeout so one canceled client request never aborts a shared download for other callers.
@@ -159,21 +159,21 @@ In the MVP, each chapter unit passes a single-element slice `[]PassageRef{{Book:
 
 --------------------------------------------------------------------------------
 
-## 7. Planned Test & Conformance Strategy
+## 7. Test & Conformance Strategy
 
-When implementation begins:
+Implemented checks:
 *   **Unit tests (offline):**
-    *   USX 3.0 parser fixture tests covering prose, poetry, section headings, Strong's `<char>` tags, cross-paragraph verse milestones, verse ranges (`1-2`), intros/chapter `0`, and malformed XML.
-    *   Canonical ordering tests covering all five tables (Protestant, Catholic, Eastern/Greek Orthodox, Slavonic/Russian Orthodox, Ethiopian Orthodox Tewahedo), unknown codes → `"Additional Books"`, and empty intersection → `404`.
-    *   Mock HTTP tests for `manifest.json` `ETag`/`304`, whole-book LRU eviction, atomic writes, `singleflight` canceled-caller isolation, `429`/`5xx`/`404` mapping, and path-traversal rejection.
-    *   License filter tests confirming all 7 allowed licenses pass and missing/unknown licenses are excluded.
-*   **Contract conformance:** Run `longmorse-tck --url http://127.0.0.1:<port> --language en` and require exit `0`.
+    *   USX 3.0 parser fixture tests covering prose, poetry, section headings, Strong's `<char>` tags, cross-paragraph verse milestones, verse ranges (`1-2`), intros/chapter `0`, and malformed XML (`internal/usx`).
+    *   Canonical ordering tests covering all five tables (Protestant, Catholic, Eastern/Greek Orthodox, Slavonic/Russian Orthodox, Ethiopian Orthodox Tewahedo), unknown codes → `"Additional Books"`, and empty intersection → `404` (`internal/canon`).
+    *   Upstream manifest tests covering custom-object `license` entries, `304` with empty cache, concurrent cold bursts, and TTL refresh with `304` (`internal/upstream`).
+    *   Disk LRU cache tests covering eviction and atomic writes (`internal/cache`), config/license/obsolete tests (`internal/config`), and server endpoint/filtering/promoted-order/traversal tests (`internal/server`).
+*   **Contract conformance:** `go run ./cmd/longmorse-tck -url http://127.0.0.1:8084` (from sibling `LongMorse`) passes (`healthz`, `manifest`, `browse`, `outline`, `search`, `content`, `help`).
 
 --------------------------------------------------------------------------------
 
-## 8. Repository Automation Plan (Deferred to Code Scaffolding)
+## 8. Repository Automation
 
-The initial commit in `LongMorse-Bible` is documentation only. When implementation starts, follow `LongMorse/docs/plugins/authoring-guide.md` Step 5:
+Implemented following `LongMorse/docs/plugins/authoring-guide.md` Step 5:
 *   `Makefile` targets: `hygiene`, `lint`, `test`, `build`, `container`, `clean`.
 *   `.github/workflows/ci.yml`: `lint-and-hygiene` (`make hygiene`, `gofmt`, `go vet`, `golangci-lint` v2, per-commit PR checks) + `unit-tests` (`go test -race -count=1 -cover ./...`, `make build`).
 *   `.github/workflows/release.yml`: static `linux/{amd64,arm64}` binaries + `SHA256SUMS` + GitHub Release on `v*` tags.
