@@ -1,0 +1,63 @@
+# Starter Podman Compose stack wiring `longmorse-core` with `longmorse-bible`.
+# `longmorse-bible` attaches `default` (for outbound HTTPS access to fetch.bible) alongside
+# `longmorse_internal` and mounts `./cache/bible` for persistent manifest and USX disk caching.
+#
+# Standalone test usage (from an external runtime directory, e.g. ../longmorse-bible-deploy):
+#   mkdir -p data config cache/bible
+#   cp ../LongMorse-Bible/deploy/podman-compose.yml ./podman-compose.yml
+#   cp ../LongMorse-Bible/deploy/examples/plugins.json ./config/plugins.json
+#   # For local http://127.0.0.1:8080 testing without TLS, uncomment LONGMORSE_INSECURE_DEV_COOKIES below.
+#   podman compose up -d
+#
+# Merging into an existing LongMorse compose stack:
+#   Add the `longmorse-bible` service below and append `,http://longmorse-bible:8084`
+#   to `LONGMORSE_PLUGIN_URL_ALLOWLIST` + the `"bible"` entry in your `config/plugins.json`.
+
+services:
+  longmorse-core:
+    # Build locally from ../LongMorse:
+    #   podman build -t localhost/longmorse-core:local -f deploy/Containerfile.core .
+    image: ${LONGMORSE_IMAGE:-localhost/longmorse-core:local}
+    container_name: longmorse-core
+    restart: unless-stopped
+    ports:
+      # Bind only to loopback (place behind a TLS reverse proxy in production).
+      - "127.0.0.1:8080:8080"
+    volumes:
+      # Rootless Podman (+ SELinux): ":U" remaps UID/GID 65532:65532 and ":Z" relabels cleanly.
+      # Rootful Docker: replace with "./data:/data:rw" & "./config:/config:ro" (chown 65532:65532 ./data).
+      - ./data:/data:rw,U,Z
+      - ./config:/config:ro,Z
+    environment:
+      LONGMORSE_LISTEN_ADDR: ":8080"
+      LONGMORSE_DB_PATH: "/data/longmorse.db"
+      LONGMORSE_PLUGINS_FILE: "/config/plugins.json"
+      LONGMORSE_PLUGIN_URL_ALLOWLIST: "http://longmorse-bible:8084"
+      LONGMORSE_TRUSTED_PROXIES: "127.0.0.1/32,10.89.0.0/16,172.16.0.0/12"
+      # Uncomment ONLY for local http://127.0.0.1:8080 testing without TLS:
+      # LONGMORSE_INSECURE_DEV_COOKIES: "true"
+    networks:
+      - default
+      - longmorse_internal
+
+  longmorse-bible:
+    # Build locally from LongMorse-Bible with `make container` (or set LONGMORSE_BIBLE_IMAGE).
+    image: ${LONGMORSE_BIBLE_IMAGE:-localhost/longmorse-bible:local}
+    container_name: longmorse-bible
+    restart: unless-stopped
+    volumes:
+      # Rootless Podman (+ SELinux): ":U" remaps UID/GID 65532:65532; ":Z" applies private label.
+      - ./cache/bible:/cache:rw,U,Z
+    environment:
+      LONGMORSE_BIBLE_LISTEN_ADDR: ":8084"
+      LONGMORSE_BIBLE_CACHE_DIR: "/cache"
+      LONGMORSE_BIBLE_CACHE_MAX_MB: "256"
+      LONGMORSE_BIBLE_UPSTREAM_URL: "https://v1.fetch.bible"
+    networks:
+      - default
+      - longmorse_internal
+
+networks:
+  default: {}
+  longmorse_internal:
+    internal: true

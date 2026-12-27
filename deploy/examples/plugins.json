@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "bible",
+      "endpoint": "http://longmorse-bible:8084",
+      "visibility": "public",
+      "enabled": true
+    }
+  ]
+}

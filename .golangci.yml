@@ -1,0 +1,18 @@
+version: "2"
+
+linters:
+  enable:
+    - errcheck
+    - gocognit
+    - govet
+    - ineffassign
+    - nestif
+    - staticcheck
+    - unused
+  settings:
+    gocognit:
+      min-complexity: 15
+
+formatters:
+  enable:
+    - gofmt

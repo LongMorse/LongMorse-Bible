@@ -3,10 +3,10 @@ docs/ephemeral/*
 !docs/ephemeral/README.md
 
 # Build outputs
-longmorse-bible
-dist-release/
-dist-test/
-cache/
+/longmorse-bible
+/dist-release/
+/dist-test/
+/cache/
 
 # OS / editor artifacts
 .DS_Store
