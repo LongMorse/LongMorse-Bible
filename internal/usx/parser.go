@@ -96,22 +96,31 @@ func ListChapters(data []byte) ([]int, error) {
 	return chapters, nil
 }
 
+// AssembleOptions configures optional assembly behavior for USX documents.
+type AssembleOptions struct {
+	KeySectionHeadings bool
+}
+
 // AssembleChapter parses a single chapter from bookUSX into a LongMorseDocument.
 // Internally it delegates to AssemblePassages so non-sequential reading plans
 // share the same code path.
-func AssembleChapter(pluginID, unitID, language, title string, bookUSX []byte, ref PassageRef) (*Document, error) {
-	return AssemblePassages(pluginID, unitID, language, title, map[string][]byte{ref.Book: bookUSX}, []PassageRef{ref})
+func AssembleChapter(pluginID, unitID, language, title string, bookUSX []byte, ref PassageRef, opts ...AssembleOptions) (*Document, error) {
+	return AssemblePassages(pluginID, unitID, language, title, map[string][]byte{ref.Book: bookUSX}, []PassageRef{ref}, opts...)
 }
 
 // AssemblePassages assembles an ordered slice of PassageRef values into one LongMorseDocument.
-func AssemblePassages(pluginID, unitID, language, title string, books map[string][]byte, refs []PassageRef) (*Document, error) {
+func AssemblePassages(pluginID, unitID, language, title string, books map[string][]byte, refs []PassageRef, opts ...AssembleOptions) (*Document, error) {
+	var opt AssembleOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
 	var blocks []Block
 	for _, ref := range refs {
 		data, ok := books[ref.Book]
 		if !ok {
 			return nil, ErrChapterNotFound
 		}
-		chBlocks, found, err := parseChapterBlocks(data, ref, len(blocks))
+		chBlocks, found, err := parseChapterBlocks(data, ref, len(blocks), opt)
 		if err != nil {
 			return nil, err
 		}
@@ -138,8 +147,9 @@ func AssemblePassages(pluginID, unitID, language, title string, books map[string
 }
 
 type parserState struct {
-	ref          PassageRef
-	activeChap   int
+	ref                PassageRef
+	keySectionHeadings bool
+	activeChap         int
 	foundChap    bool
 	skipDepth    int
 	inPara       bool
@@ -166,7 +176,7 @@ func (p *parserState) flushBlock() {
 			BlockID: fmt.Sprintf("%s-%d-b-%04d", p.ref.Book, p.ref.Chapter, p.blockCounter),
 			Kind:    "heading",
 			Level:   2,
-			Runs:    wrapHeadingRuns(runs),
+			Runs:    wrapHeadingRuns(runs, p.keySectionHeadings),
 		})
 	case "poetry":
 		p.curPoetry = append(p.curPoetry, runs)
@@ -194,9 +204,12 @@ func (p *parserState) flushPoetry() {
 	p.curPoetry = nil
 }
 
-func parseChapterBlocks(data []byte, ref PassageRef, _ int) ([]Block, bool, error) {
+func parseChapterBlocks(data []byte, ref PassageRef, _ int, opt AssembleOptions) ([]Block, bool, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
-	p := parserState{ref: ref}
+	p := parserState{
+		ref:                ref,
+		keySectionHeadings: opt.KeySectionHeadings,
+	}
 
 	for {
 		tok, err := dec.Token()
@@ -328,7 +341,7 @@ func shouldSkipPara(style string) bool {
 	return paraKind(style) == "skip"
 }
 
-func wrapHeadingRuns(runs []Run) []Run {
+func wrapHeadingRuns(runs []Run, keySectionHeadings bool) []Run {
 	var b strings.Builder
 	for _, r := range runs {
 		if r.Kind == "text" {
@@ -339,11 +352,15 @@ func wrapHeadingRuns(runs []Run) []Run {
 	if label == "" {
 		return nil
 	}
+	playability := "visual-only"
+	if keySectionHeadings {
+		playability = "keyed"
+	}
 	return []Run{{
 		Kind:           "annotation",
 		AnnotationType: "heading",
 		Label:          label,
-		Playability:    "keyed",
+		Playability:    playability,
 	}}
 }
 

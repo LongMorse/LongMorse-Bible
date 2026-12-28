@@ -69,6 +69,7 @@ const mockManifest = `{
 const mockBookUSX = `<?xml version="1.0" encoding="utf-8"?>
 <usx version="3.0">
   <chapter number="1" style="c" sid="3JN 1" />
+  <para style="s1">Greeting</para>
   <para style="p"><verse number="1" style="v" sid="3JN 1:1" />The elder to Gaius.<verse eid="3JN 1:1" /></para>
 </usx>`
 
@@ -167,5 +168,20 @@ func TestServerEndpointsPromotedOrderAndFiltering(t *testing.T) {
 	// Help endpoint returns HelpDocument.
 	if hBody := assertStatusOK(t, srv, "/v1/help").Body.String(); !strings.Contains(hBody, `"id":"copyright"`) {
 		t.Fatalf("help = %s", hBody)
+	}
+
+	// keySectionHeadings defaults to visual-only and switches to keyed strictly on "true".
+	manifestBody := assertStatusOK(t, srv, "/v1/manifest").Body.String()
+	if !strings.Contains(manifestBody, `"keySectionHeadings"`) || !strings.Contains(manifestBody, `"visibleWhen"`) {
+		t.Fatalf("manifest missing keySectionHeadings/visibleWhen: %s", manifestBody)
+	}
+	if body := assertStatusOK(t, srv, "/v1/content/eng_bsb/3jn/1").Body.String(); !strings.Contains(body, `"annotationType":"heading","label":"Greeting","playability":"visual-only"`) {
+		t.Fatalf("default content should have visual-only heading, got %s", body)
+	}
+	if body := assertStatusOK(t, srv, "/v1/content/eng_bsb/3jn/1?bible.keySectionHeadings=yes").Body.String(); !strings.Contains(body, `"annotationType":"heading","label":"Greeting","playability":"visual-only"`) {
+		t.Fatalf("non-true query should keep visual-only heading, got %s", body)
+	}
+	if body := assertStatusOK(t, srv, "/v1/content/eng_bsb/3jn/1?bible.keySectionHeadings=true").Body.String(); !strings.Contains(body, `"annotationType":"heading","label":"Greeting","playability":"keyed"`) {
+		t.Fatalf("keySectionHeadings=true should emit keyed heading, got %s", body)
 	}
 }

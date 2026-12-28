@@ -37,8 +37,18 @@ func TestListChaptersAndAssembleChapter(t *testing.T) {
 	if doc.SchemaVersion != 1 || len(doc.Blocks) < 3 {
 		t.Fatalf("unexpected doc: %+v", doc)
 	}
-	if doc.Blocks[0].Kind != "heading" || doc.Blocks[0].Runs[0].Label != "A Greeting" {
-		t.Fatalf("expected heading block first, got %+v", doc.Blocks[0])
+	if doc.Blocks[0].Kind != "heading" || doc.Blocks[0].Runs[0].Label != "A Greeting" || doc.Blocks[0].Runs[0].Playability != "visual-only" {
+		t.Fatalf("expected visual-only heading block first, got %+v", doc.Blocks[0])
+	}
+	keyedDoc, err := usx.AssembleChapter("bible", "eng_bsb/3jn/1", "en", "3 John 1", []byte(sampleUSX), usx.PassageRef{
+		Book:    "3jn",
+		Chapter: 1,
+	}, usx.AssembleOptions{KeySectionHeadings: true})
+	if err != nil {
+		t.Fatalf("AssembleChapter(keyed): %v", err)
+	}
+	if keyedDoc.Blocks[0].Kind != "heading" || keyedDoc.Blocks[0].Runs[0].Playability != "keyed" {
+		t.Fatalf("expected keyed heading block, got %+v", keyedDoc.Blocks[0])
 	}
 	if doc.Blocks[1].Kind != "prose" || doc.Blocks[1].Runs[0].AnnotationType != "verse" || doc.Blocks[1].Runs[0].Label != "1" {
 		t.Fatalf("expected prose block with verse 1 annotation, got %+v", doc.Blocks[1])

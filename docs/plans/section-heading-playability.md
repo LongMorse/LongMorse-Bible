@@ -1,6 +1,6 @@
 # Plan: Control Section Heading Playability
 
-*   **Status:** Ready for implementation
+*   **Status:** Implemented
 *   **Date:** 2026-12-28
 *   **Related Design:** [LongMorse-Bible Design Document](../designs/longmorse-bible.md)
 *   **Related Plan:** [Non-Sequential Reading Plans](./reading-plans.md)

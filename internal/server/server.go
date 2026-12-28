@@ -132,6 +132,13 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 					"default":      true,
 					"presentation": map[string]string{"annotationType": "heading", "whenFalse": "hide"},
 				},
+				"keySectionHeadings": map[string]any{
+					"type":        "boolean",
+					"scope":       "global",
+					"label":       map[string]string{"en": "Key section headings in Morse", "es": "Transmitir subtítulos en Morse"},
+					"default":     false,
+					"visibleWhen": map[string]any{"setting": "showSectionHeadings", "equals": true},
+				},
 			},
 		},
 	}
@@ -349,7 +356,7 @@ var uiMessages = map[string]uiStrings{
 		obsoleteGroupTitle: "Older & niche translations",
 		helpTitle:          "Bible",
 		helpUsageTitle:     "Usage",
-		helpUsageBody:      "Browse openly licensed translations by language and select a canonical book ordering in Settings → Source.",
+		helpUsageBody:      "Browse openly licensed translations by language and select a canonical book ordering in Settings → Source. Section headings are displayed visually only by default; enable \"Key section headings in Morse\" to key them. Toggling it updates the active chapter immediately when online and applies to other cached chapters on next fetch (offline toggles keep cached chapters).",
 		helpCopyrightTitle: "Copyright & Attribution",
 		helpCopyrightPre:   "Scripture texts are served via ",
 		helpCopyrightPost:  " under open or Creative Commons licenses (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd). See each translation's detail line in Sources for its specific attribution.",
@@ -360,7 +367,7 @@ var uiMessages = map[string]uiStrings{
 		obsoleteGroupTitle: "Traducciones antiguas o especializadas",
 		helpTitle:          "Biblia",
 		helpUsageTitle:     "Uso",
-		helpUsageBody:      "Explora traducciones abiertas por idioma y elige el orden canónico en Configuración → Fuente.",
+		helpUsageBody:      "Explora traducciones abiertas por idioma y elige el orden canónico en Configuración → Fuente. Los subtítulos se muestran solo visualmente de forma predeterminada; activa \"Transmitir subtítulos en Morse\" para transmitirlos. Al cambiar esta opción, el capítulo activo se actualiza de inmediato con conexión y los demás capítulos en caché se actualizan al volver a descargarlos (sin conexión se conserva la versión en caché).",
 		helpCopyrightTitle: "Derechos de autor y atribución",
 		helpCopyrightPre:   "Los textos provienen de ",
 		helpCopyrightPost:  " bajo licencias abiertas o Creative Commons (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd). Consulta el detalle de cada traducción en Fuentes para ver su atribución.",
@@ -472,10 +479,11 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
 	}
 	uiLang := requestLang(r)
 	docTitle := fmt.Sprintf("%s %d", canon.BookName(book, uiLang), chNum)
+	keySectionHeadings := r.URL.Query().Get(pluginID+".keySectionHeadings") == "true"
 	doc, err := usx.AssembleChapter(pluginID, unitID, iso3To2(langPrefix(trID)), docTitle, data, usx.PassageRef{
 		Book:    book,
 		Chapter: chNum,
-	})
+	}, usx.AssembleOptions{KeySectionHeadings: keySectionHeadings})
 	if errors.Is(err, usx.ErrMalformedXML) {
 		s.upstream.EvictBook(trID, book)
 		writeError(w, http.StatusBadGateway, "upstream_invalid_xml", "upstream USX document could not be parsed")
