@@ -47,6 +47,7 @@ This document defines the **minimum viable `LongMorse-Bible` server plugin**, po
 *   **Manifest URL:** `https://v1.fetch.bible/bibles/manifest.json` (`HTTP/2 200`, `~789 KB`, returns `ETag` and `Last-Modified`).
     *   Top-level keys observed: `translations`, `languages`, `language2to3`, `languages_most_spoken`, `books_ordered` (**66 Protestant codes only**), `book_names_english`, `licenses`.
     *   Each translation entry includes `name.{local,local_abbrev,english,english_abbrev}`, `year`, `direction`, `copyright.{licenses,attribution,attribution_url}`, `books_ot`, and `books_nt`.
+*   **Deuterocanonical availability:** `fetch.bible` contains no deuterocanonical books (even when an underlying source translation includes them).
 *   **Book URL (USX 3.0 XML):** `https://v1.fetch.bible/bibles/{id}/usx/{book}.usx` where `{book}` is a **lowercase** 3-letter USX/USFM code (e.g., `gen`, `jhn`, `3jn`).
 *   **Sample verified structure (`eng_bsb`, `3jn.usx`):**
     *   `<usx version="3.0">` root element
@@ -58,7 +59,6 @@ This document defines the **minimum viable `LongMorse-Bible` server plugin**, po
 ### `[⚠️ UNVERIFIED]` External Assumptions
 *   `[⚠️ UNVERIFIED]` Whether **every** translation listed in `manifest.json` serves `/usx/{book}.usx` (or if some expose only `usfm`/`html`/`txt`).
 *   `[⚠️ UNVERIFIED]` Whether `fetch.bible`'s CDN enforces undisclosed rate limits or returns unexpected cache-control headers on bulk fetches.
-*   `[⚠️ UNVERIFIED]` Exact `books_ot` codes present for deuterocanonical/Orthodox translations in `manifest.json`.
 
 ### Allowed Open/CC Licenses
 Only translations whose `copyright.licenses` entries are all in this allowlist are exposed in MVP:
