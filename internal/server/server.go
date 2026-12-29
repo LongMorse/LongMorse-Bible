@@ -168,6 +168,34 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 						{"value": "nt", "label": map[string]string{"en": "New Testament only", "es": "Solo Nuevo Testamento"}},
 					},
 				},
+				"showDailyReadings": map[string]any{
+					"type":           "boolean",
+					"scope":          "thread",
+					"label":          map[string]string{"en": "Show daily readings", "es": "Mostrar lecturas diarias"},
+					"default":        true,
+					"visibleForWork": map[string]string{"canonicalWorkId": "reading-plan/rcl"},
+					"affectsOutline": true,
+				},
+				"otTrack": map[string]any{
+					"type":           "enum",
+					"scope":          "thread",
+					"label":          map[string]string{"en": "Ordinary Time OT track", "es": "Serie del AT (Tiempo ordinario)"},
+					"default":        "semi-continuous",
+					"visibleForWork": map[string]string{"canonicalWorkId": "reading-plan/rcl"},
+					"affectsOutline": true,
+					"options": []map[string]any{
+						{"value": "semi-continuous", "label": map[string]string{"en": "Semi-continuous", "es": "Semicontinua"}},
+						{"value": "complementary", "label": map[string]string{"en": "Complementary", "es": "Complementaria"}},
+					},
+				},
+				"includeOptionalVerses": map[string]any{
+					"type":           "boolean",
+					"scope":          "thread",
+					"label":          map[string]string{"en": "Include optional verses", "es": "Incluir versículos opcionales"},
+					"default":        true,
+					"visibleForWork": map[string]string{"canonicalWorkId": "reading-plan/rcl"},
+					"affectsOutline": false,
+				},
 			},
 		},
 	}
@@ -417,6 +445,8 @@ type uiStrings struct {
 	helpCopyrightPost  string
 	helpFiveDayPre     string
 	helpFiveDayPost    string
+	helpRCLPre         string
+	helpRCLPost        string
 	groupTranslations  string
 	groupPlans         string
 }
@@ -428,12 +458,14 @@ var uiMessages = map[string]uiStrings{
 		obsoleteGroupTitle: "Older & niche translations",
 		helpTitle:          "Bible",
 		helpUsageTitle:     "Usage",
-		helpUsageBody:      "Browse openly licensed translations by language and select a canonical book ordering in Settings → Source. Section headings are displayed visually only by default; enable \"Key section headings in Morse\" to key them. Toggling it updates the active chapter immediately when online and applies to other cached chapters on next fetch (offline toggles keep cached chapters).",
+		helpUsageBody:      "Browse openly licensed translations by language and select a canonical book ordering in Settings → Source. Section headings are displayed visually only by default; enable \"Key section headings in Morse\" to key them. Toggling it updates the active chapter immediately when online and applies to other cached chapters on next fetch (offline toggles keep cached chapters). For the Revised Common Lectionary, \"Include optional verses\" applies per thread (updates the active reading immediately online and keeps cached readings offline).",
 		helpCopyrightTitle: "Copyright & Attribution",
 		helpCopyrightPre:   "Scripture texts are served via ",
 		helpCopyrightPost:  " under open or Creative Commons licenses (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd). See each translation's detail line in Sources for its specific attribution.",
 		helpFiveDayPre:     "The 2027 Five Day Bible Reading Schedule is provided courtesy of Lower Light Publications / ",
 		helpFiveDayPost:    ".",
+		helpRCLPre:         "Revised Common Lectionary selections are referenced from the ",
+		helpRCLPost:        " for non-profit Church and educational use. No scripture texts or prayers are bundled from Vanderbilt.",
 		groupTranslations:  "Translations by Language",
 		groupPlans:         "Reading Plans",
 	},
@@ -443,12 +475,14 @@ var uiMessages = map[string]uiStrings{
 		obsoleteGroupTitle: "Traducciones antiguas o especializadas",
 		helpTitle:          "Biblia",
 		helpUsageTitle:     "Uso",
-		helpUsageBody:      "Explora traducciones abiertas por idioma y elige el orden canónico en Configuración → Fuente. Los subtítulos se muestran solo visualmente de forma predeterminada; activa \"Transmitir subtítulos en Morse\" para transmitirlos. Al cambiar esta opción, el capítulo activo se actualiza de inmediato con conexión y los demás capítulos en caché se actualizan al volver a descargarlos (sin conexión se conserva la versión en caché).",
+		helpUsageBody:      "Explora traducciones abiertas por idioma y elige el orden canónico en Configuración → Fuente. Los subtítulos se muestran solo visualmente de forma predeterminada; activa \"Transmitir subtítulos en Morse\" para transmitirlos. Al cambiar esta opción, el capítulo activo se actualiza de inmediato con conexión y los demás capítulos en caché se actualizan al volver a descargarlos (sin conexión se conserva la versión en caché). Para el Leccionario Común Revisado, \"Incluir versículos opcionales\" se aplica por hilo (actualiza la lectura activa de inmediato con conexión y conserva la caché sin conexión).",
 		helpCopyrightTitle: "Derechos de autor y atribución",
 		helpCopyrightPre:   "Los textos provienen de ",
 		helpCopyrightPost:  " bajo licencias abiertas o Creative Commons (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd). Consulta el detalle de cada traducción en Fuentes para ver su atribución.",
 		helpFiveDayPre:     "El plan de lectura bíblica de cinco días 2027 se ofrece por cortesía de Lower Light Publications / ",
 		helpFiveDayPost:    ".",
+		helpRCLPre:         "Las selecciones del Leccionario Común Revisado provienen de la ",
+		helpRCLPost:        " para uso sin fines de lucro en iglesias y educación. No se incluyen textos bíblicos ni oraciones de Vanderbilt.",
 		groupTranslations:  "Traducciones por idioma",
 		groupPlans:         "Planes de lectura",
 	},
@@ -613,6 +647,11 @@ func (s *Server) handleHelp(w http.ResponseWriter, r *http.Request) {
 						{"kind": "text", "text": msg.helpFiveDayPre},
 						{"kind": "link", "text": "Five Day Bible Reading Program", "href": "https://www.fivedaybiblereading.com/five-day-bible-reading-schedule/"},
 						{"kind": "text", "text": msg.helpFiveDayPost},
+					}},
+					{"kind": "paragraph", "runs": []map[string]string{
+						{"kind": "text", "text": msg.helpRCLPre},
+						{"kind": "link", "text": "Vanderbilt Divinity Library Revised Common Lectionary", "href": "https://lectionary.library.vanderbilt.edu/"},
+						{"kind": "text", "text": msg.helpRCLPost},
 					}},
 				},
 			},

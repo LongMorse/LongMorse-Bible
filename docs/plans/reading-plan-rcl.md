@@ -1,6 +1,6 @@
 # Plan: Revised Common Lectionary (RCL)
 
-*   **Status:** Proposed — Future (sources confirmed)
+*   **Status:** Implemented
 *   **Date:** 2026-12-28
 *   **Parent Plan:** [Non-Sequential Reading Plans](./reading-plans.md)
 *   **Credit / Source:** Vanderbilt Divinity Library Revised Common Lectionary — [https://lectionary.library.vanderbilt.edu/](https://lectionary.library.vanderbilt.edu/)
@@ -45,6 +45,11 @@ Scope includes **all Sunday, principal festival, and daily readings** across Yea
 *   **Year C:** [https://lectionary.library.vanderbilt.edu/daily-readings?y=19342](https://lectionary.library.vanderbilt.edu/daily-readings?y=19342)
 
 When implementing, extract all three years from those URLs into a single embedded JSON file (`internal/plans/rcl.json`) matching the unified `rcl` Work, and validate every `PassageRef` against lowercase 3-letter USX codes and chapter/verse bounds.
+
+## Known Extraction Notes
+
+*   **Omitted Vanderbilt pages (4 entries):** `Easter Vigil` (Years A, B, and C — `?z=s&d=41`) and `Annunciation of the Lord` (Year B — `?y=18921&z=h&d=30`) were omitted during automated extraction because those pages did not use the standard `<div id="pericope_*"><h2>` markup used by the other Sunday and festival pages.
+*   **Upstream typo normalized (`c-advent-04-tue`):** Vanderbilt's Year C daily page lists `Romans:18-30` (missing the chapter number and colon placement). It is interpreted and included as `Romans 1:8-30`.
 
 ## Complexity & Scope
 

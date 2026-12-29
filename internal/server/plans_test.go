@@ -267,11 +267,12 @@ func TestReadingPlanBrowseSearchOutlineAndContent(t *testing.T) {
 	}
 
 	// Optional range toggle keeps surrounding block IDs stable (r0 and r2).
+	// Default (omitted) includes optional verses; explicit false omits them.
 	var docNoOpt, docWithOpt usx.Document
-	if err := json.Unmarshal(assertStatusOK(t, srv, "/v1/content/plan/five-day-test/eng_bsb/w01-d1/gen-1").Body.Bytes(), &docNoOpt); err != nil {
+	if err := json.Unmarshal(assertStatusOK(t, srv, "/v1/content/plan/five-day-test/eng_bsb/w01-d1/gen-1?bible.includeOptionalVerses=false").Body.Bytes(), &docNoOpt); err != nil {
 		t.Fatalf("decode docNoOpt: %v", err)
 	}
-	if err := json.Unmarshal(assertStatusOK(t, srv, "/v1/content/plan/five-day-test/eng_bsb/w01-d1/gen-1?bible.includeOptionalVerses=true").Body.Bytes(), &docWithOpt); err != nil {
+	if err := json.Unmarshal(assertStatusOK(t, srv, "/v1/content/plan/five-day-test/eng_bsb/w01-d1/gen-1").Body.Bytes(), &docWithOpt); err != nil {
 		t.Fatalf("decode docWithOpt: %v", err)
 	}
 	if len(docNoOpt.Blocks) != 3 || docNoOpt.Blocks[0].BlockID != "w01-d1-gen-1-r0-b-0001" || docNoOpt.Blocks[2].BlockID != "w01-d1-gen-1-r2-b-0001" {
@@ -284,7 +285,7 @@ func TestReadingPlanBrowseSearchOutlineAndContent(t *testing.T) {
 	// Missing book in manifest, all-optional disabled, empty verse slice, and upstream 404 all return 200 notice docs.
 	for _, path := range []string{
 		"/v1/content/plan/five-day-test/eng_bsb/w01-d1/missing-book",
-		"/v1/content/plan/five-day-test/eng_bsb/w01-d1/opt-only",
+		"/v1/content/plan/five-day-test/eng_bsb/w01-d1/opt-only?bible.includeOptionalVerses=false",
 		"/v1/content/plan/five-day-test/eng_bsb/w01-d1/empty-slice",
 		"/v1/content/plan/five-day-test/eng_bsb/w01-daily/mat-5",
 	} {

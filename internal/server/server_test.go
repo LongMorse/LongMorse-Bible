@@ -165,23 +165,37 @@ func TestServerEndpointsPromotedOrderAndFiltering(t *testing.T) {
 		t.Fatalf("traversal browse = %d, want 400", badRec.Code)
 	}
 
-	// Help endpoint returns HelpDocument with Five Day attribution.
+	// Help endpoint returns HelpDocument with Five Day and Vanderbilt RCL attributions.
 	hBody := assertStatusOK(t, srv, "/v1/help").Body.String()
-	if !strings.Contains(hBody, `"id":"copyright"`) || !strings.Contains(hBody, "Five Day Bible Reading Program") {
-		t.Fatalf("help missing copyright/Five Day attribution = %s", hBody)
+	if !strings.Contains(hBody, `"id":"copyright"`) ||
+		!strings.Contains(hBody, "Five Day Bible Reading Program") ||
+		!strings.Contains(hBody, "Vanderbilt Divinity Library Revised Common Lectionary") {
+		t.Fatalf("help missing copyright/attribution = %s", hBody)
 	}
 
-	// five-day-2027 is registered by default and fiveDayTrack is declared in manifest.
-	if body := assertStatusOK(t, srv, "/v1/browse?node=plans").Body.String(); !strings.Contains(body, `"id":"plan:five-day-2027"`) {
-		t.Fatalf("plans browse missing five-day-2027: %s", body)
+	// five-day-2027 and rcl are registered by default; RCL settings declared in manifest.
+	plansBody := assertStatusOK(t, srv, "/v1/browse?node=plans").Body.String()
+	if !strings.Contains(plansBody, `"id":"plan:five-day-2027"`) || !strings.Contains(plansBody, `"id":"plan:rcl"`) {
+		t.Fatalf("plans browse missing built-in plans: %s", plansBody)
+	}
+	manifestBody := assertStatusOK(t, srv, "/v1/manifest").Body.String()
+	if !strings.Contains(manifestBody, `"showDailyReadings"`) ||
+		!strings.Contains(manifestBody, `"otTrack"`) ||
+		!strings.Contains(manifestBody, `"includeOptionalVerses"`) {
+		t.Fatalf("manifest missing RCL settings: %s", manifestBody)
 	}
 	ntOutline := assertStatusOK(t, srv, "/v1/outline/plan/five-day-2027/eng_bsb?bible.fiveDayTrack=nt").Body.String()
 	if strings.Contains(ntOutline, "gen-1-2") || !strings.Contains(ntOutline, "mrk-1") {
 		t.Fatalf("five-day nt outline unexpected: %s", ntOutline)
 	}
+	rclOutline := assertStatusOK(t, srv, "/v1/outline/plan/rcl/eng_bsb?bible.showDailyReadings=false&bible.otTrack=complementary").Body.String()
+	if !strings.Contains(rclOutline, `"topBarNavDepth":3`) ||
+		!strings.Contains(rclOutline, `/first-comp"`) ||
+		strings.Contains(rclOutline, `/first-sc"`) {
+		t.Fatalf("rcl outline unexpected: %s", rclOutline[:min(len(rclOutline), 500)])
+	}
 
 	// keySectionHeadings defaults to visual-only and switches to keyed strictly on "true".
-	manifestBody := assertStatusOK(t, srv, "/v1/manifest").Body.String()
 	if !strings.Contains(manifestBody, `"keySectionHeadings"`) || !strings.Contains(manifestBody, `"visibleWhen"`) {
 		t.Fatalf("manifest missing keySectionHeadings/visibleWhen: %s", manifestBody)
 	}

@@ -261,7 +261,7 @@ func (s *Server) handlePlanContent(w http.ResponseWriter, r *http.Request, unitI
 		return
 	}
 
-	includeOptional := r.URL.Query().Get(pluginID+".includeOptionalVerses") == "true"
+	includeOptional := r.URL.Query().Get(pluginID+".includeOptionalVerses") != "false"
 	active := rd.ActiveRanges(includeOptional)
 	if len(active) == 0 {
 		msg := fmt.Sprintf("No readings selected for %s with current settings.", rd.Title)

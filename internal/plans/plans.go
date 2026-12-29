@@ -84,13 +84,20 @@ type Registry struct {
 //go:embed five-day-2027.json
 var fiveDay2027JSON []byte
 
+//go:embed rcl.json
+var rclJSON []byte
+
 // LoadDefault returns the default built-in plan registry.
 func LoadDefault() (*Registry, error) {
 	fiveDay, err := LoadFromJSON(fiveDay2027JSON)
 	if err != nil {
 		return nil, fmt.Errorf("load five-day-2027: %w", err)
 	}
-	return NewRegistry(fiveDay)
+	rcl, err := LoadFromJSON(rclJSON)
+	if err != nil {
+		return nil, fmt.Errorf("load rcl: %w", err)
+	}
+	return NewRegistry(fiveDay, rcl)
 }
 
 // LoadFromJSON parses and strictly validates a single ReadingPlan JSON payload.
