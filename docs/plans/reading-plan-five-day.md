@@ -1,6 +1,6 @@
 # Plan: Five Day Bible Reading Schedule (2027)
 
-*   **Status:** Proposed — Future (schedule extracted)
+*   **Status:** Implemented
 *   **Date:** 2026-12-28
 *   **Parent Plan:** [Non-Sequential Reading Plans](./reading-plans.md)
 *   **Credit / Source:** **Five Day Bible Reading Program (2027 Edition)**, Lower Light Publications — [https://www.fivedaybiblereading.com/five-day-bible-reading-schedule/](https://www.fivedaybiblereading.com/five-day-bible-reading-schedule/)

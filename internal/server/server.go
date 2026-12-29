@@ -156,6 +156,18 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 					"default":     false,
 					"visibleWhen": map[string]any{"setting": "showSectionHeadings", "equals": true},
 				},
+				"fiveDayTrack": map[string]any{
+					"type":           "enum",
+					"scope":          "thread",
+					"label":          map[string]string{"en": "Reading track", "es": "Plan de lectura"},
+					"default":        "full",
+					"visibleForWork": map[string]string{"canonicalWorkId": "reading-plan/five-day-2027"},
+					"affectsOutline": true,
+					"options": []map[string]any{
+						{"value": "full", "label": map[string]string{"en": "Full Bible", "es": "Biblia completa"}},
+						{"value": "nt", "label": map[string]string{"en": "New Testament only", "es": "Solo Nuevo Testamento"}},
+					},
+				},
 			},
 		},
 	}
@@ -384,6 +396,8 @@ type uiStrings struct {
 	helpCopyrightTitle string
 	helpCopyrightPre   string
 	helpCopyrightPost  string
+	helpFiveDayPre     string
+	helpFiveDayPost    string
 }
 
 var uiMessages = map[string]uiStrings{
@@ -397,6 +411,8 @@ var uiMessages = map[string]uiStrings{
 		helpCopyrightTitle: "Copyright & Attribution",
 		helpCopyrightPre:   "Scripture texts are served via ",
 		helpCopyrightPost:  " under open or Creative Commons licenses (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd). See each translation's detail line in Sources for its specific attribution.",
+		helpFiveDayPre:     "The 2027 Five Day Bible Reading Schedule is provided courtesy of Lower Light Publications / ",
+		helpFiveDayPost:    ".",
 	},
 	"es": {
 		preferredLang:      "spa",
@@ -408,6 +424,8 @@ var uiMessages = map[string]uiStrings{
 		helpCopyrightTitle: "Derechos de autor y atribución",
 		helpCopyrightPre:   "Los textos provienen de ",
 		helpCopyrightPost:  " bajo licencias abiertas o Creative Commons (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd). Consulta el detalle de cada traducción en Fuentes para ver su atribución.",
+		helpFiveDayPre:     "El plan de lectura bíblica de cinco días 2027 se ofrece por cortesía de Lower Light Publications / ",
+		helpFiveDayPost:    ".",
 	},
 }
 
@@ -565,6 +583,11 @@ func (s *Server) handleHelp(w http.ResponseWriter, r *http.Request) {
 						{"kind": "text", "text": msg.helpCopyrightPre},
 						{"kind": "link", "text": "fetch.bible", "href": "https://fetch.bible/access/manual/"},
 						{"kind": "text", "text": msg.helpCopyrightPost},
+					}},
+					{"kind": "paragraph", "runs": []map[string]string{
+						{"kind": "text", "text": msg.helpFiveDayPre},
+						{"kind": "link", "text": "Five Day Bible Reading Program", "href": "https://www.fivedaybiblereading.com/five-day-bible-reading-schedule/"},
+						{"kind": "text", "text": msg.helpFiveDayPost},
 					}},
 				},
 			},

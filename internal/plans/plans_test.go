@@ -185,8 +185,8 @@ func TestRegistryFilteringAndIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadDefault: %v", err)
 	}
-	if def.Plans() != nil {
-		t.Fatalf("expected empty default registry, got %+v", def.Plans())
+	if _, ok := def.Get("five-day-2027"); !ok {
+		t.Fatalf("expected five-day-2027 in default registry, got %+v", def.Plans())
 	}
 
 	var nilReg *plans.Registry

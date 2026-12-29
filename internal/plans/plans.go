@@ -5,6 +5,7 @@ package plans
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,10 +81,16 @@ type Registry struct {
 	byID    map[string]ReadingPlan
 }
 
+//go:embed five-day-2027.json
+var fiveDay2027JSON []byte
+
 // LoadDefault returns the default built-in plan registry.
-// Individual plans register here as they are implemented.
 func LoadDefault() (*Registry, error) {
-	return NewRegistry()
+	fiveDay, err := LoadFromJSON(fiveDay2027JSON)
+	if err != nil {
+		return nil, fmt.Errorf("load five-day-2027: %w", err)
+	}
+	return NewRegistry(fiveDay)
 }
 
 // LoadFromJSON parses and strictly validates a single ReadingPlan JSON payload.

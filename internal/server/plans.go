@@ -159,7 +159,7 @@ func (s *Server) handlePlanOutline(w http.ResponseWriter, r *http.Request, workR
 	}
 
 	showDaily := r.URL.Query().Get(pluginID+".showDailyReadings") != "false"
-	track := resolvePlanTrack(r)
+	track := resolvePlanTrack(planID, r)
 	sections := plan.FilteredSections(showDaily, track)
 
 	uiLang := requestLang(r)
@@ -211,12 +211,15 @@ func (s *Server) handlePlanOutline(w http.ResponseWriter, r *http.Request, workR
 	})
 }
 
-func resolvePlanTrack(r *http.Request) string {
+func resolvePlanTrack(planID string, r *http.Request) string {
 	q := r.URL.Query()
-	for _, key := range []string{pluginID + ".track", pluginID + ".otTrack"} {
+	for _, key := range []string{pluginID + ".fiveDayTrack", pluginID + ".track", pluginID + ".otTrack"} {
 		if v := strings.TrimSpace(q.Get(key)); v != "" {
 			return v
 		}
+	}
+	if planID == "five-day-2027" {
+		return "full"
 	}
 	return ""
 }

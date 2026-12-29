@@ -165,9 +165,19 @@ func TestServerEndpointsPromotedOrderAndFiltering(t *testing.T) {
 		t.Fatalf("traversal browse = %d, want 400", badRec.Code)
 	}
 
-	// Help endpoint returns HelpDocument.
-	if hBody := assertStatusOK(t, srv, "/v1/help").Body.String(); !strings.Contains(hBody, `"id":"copyright"`) {
-		t.Fatalf("help = %s", hBody)
+	// Help endpoint returns HelpDocument with Five Day attribution.
+	hBody := assertStatusOK(t, srv, "/v1/help").Body.String()
+	if !strings.Contains(hBody, `"id":"copyright"`) || !strings.Contains(hBody, "Five Day Bible Reading Program") {
+		t.Fatalf("help missing copyright/Five Day attribution = %s", hBody)
+	}
+
+	// five-day-2027 is registered by default and fiveDayTrack is declared in manifest.
+	if body := assertStatusOK(t, srv, "/v1/browse?node=plans").Body.String(); !strings.Contains(body, `"id":"plan:five-day-2027"`) {
+		t.Fatalf("plans browse missing five-day-2027: %s", body)
+	}
+	ntOutline := assertStatusOK(t, srv, "/v1/outline/plan/five-day-2027/eng_bsb?bible.fiveDayTrack=nt").Body.String()
+	if strings.Contains(ntOutline, "gen-1-2") || !strings.Contains(ntOutline, "mrk-1") {
+		t.Fatalf("five-day nt outline unexpected: %s", ntOutline)
 	}
 
 	// keySectionHeadings defaults to visual-only and switches to keyed strictly on "true".
