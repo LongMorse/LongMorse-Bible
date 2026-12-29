@@ -171,9 +171,15 @@ func TestReadingPlanBrowseSearchOutlineAndContent(t *testing.T) {
 	var fetches atomic.Int32
 	srv := newPlanTestServer(t, &fetches, http.StatusNotFound, "")
 
-	// Browse grammar: root -> plans -> plan -> lang -> translations (+ obsolete).
-	if body := assertStatusOK(t, srv, "/v1/browse").Body.String(); !strings.Contains(body, `"id":"plans"`) {
-		t.Fatalf("root browse missing plans group: %s", body)
+	// Browse root shows exactly two top-level groups: Translations by Language and Reading Plans.
+	rootBody := assertStatusOK(t, srv, "/v1/browse").Body.String()
+	if !strings.Contains(rootBody, `"id":"translations"`) ||
+		!strings.Contains(rootBody, `"id":"plans"`) ||
+		strings.Contains(rootBody, `"id":"lang:eng"`) {
+		t.Fatalf("root browse unexpected: %s", rootBody)
+	}
+	if body := assertStatusOK(t, srv, "/v1/browse?node=translations").Body.String(); !strings.Contains(body, `"id":"lang:eng"`) {
+		t.Fatalf("translations browse missing lang:eng: %s", body)
 	}
 	if body := assertStatusOK(t, srv, "/v1/browse?node=plans").Body.String(); !strings.Contains(body, `"id":"plan:five-day-test"`) {
 		t.Fatalf("plans browse missing plan: %s", body)

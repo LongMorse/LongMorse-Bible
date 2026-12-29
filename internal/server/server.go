@@ -188,18 +188,37 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if node == "" {
-		// Root browse: list languages with non-obsolete allowed translations, prioritizing UI language.
-		nodes := s.buildLanguageNodes(m, uiLang)
 		if len(s.plans.Plans()) > 0 {
-			nodes = append(nodes, map[string]any{
-				"id":           "plans",
-				"kind":         "group",
-				"title":        "Reading Plans",
-				"workId":       "plans",
-				"workTitle":    "Reading Plans",
-				"libraryEntry": false,
+			msg := getUIStrings(uiLang)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"nodes": []map[string]any{
+					{
+						"id":           "translations",
+						"kind":         "group",
+						"title":        msg.groupTranslations,
+						"workId":       "translations",
+						"workTitle":    msg.groupTranslations,
+						"libraryEntry": false,
+					},
+					{
+						"id":           "plans",
+						"kind":         "group",
+						"title":        msg.groupPlans,
+						"workId":       "plans",
+						"workTitle":    msg.groupPlans,
+						"libraryEntry": false,
+					},
+				},
 			})
+			return
 		}
+		// Root browse (no plans registered): list languages directly.
+		nodes := s.buildLanguageNodes(m, uiLang)
+		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
+		return
+	}
+	if node == "translations" {
+		nodes := s.buildLanguageNodes(m, uiLang)
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
 		return
 	}
@@ -398,6 +417,8 @@ type uiStrings struct {
 	helpCopyrightPost  string
 	helpFiveDayPre     string
 	helpFiveDayPost    string
+	groupTranslations  string
+	groupPlans         string
 }
 
 var uiMessages = map[string]uiStrings{
@@ -413,6 +434,8 @@ var uiMessages = map[string]uiStrings{
 		helpCopyrightPost:  " under open or Creative Commons licenses (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd). See each translation's detail line in Sources for its specific attribution.",
 		helpFiveDayPre:     "The 2027 Five Day Bible Reading Schedule is provided courtesy of Lower Light Publications / ",
 		helpFiveDayPost:    ".",
+		groupTranslations:  "Translations by Language",
+		groupPlans:         "Reading Plans",
 	},
 	"es": {
 		preferredLang:      "spa",
@@ -426,6 +449,8 @@ var uiMessages = map[string]uiStrings{
 		helpCopyrightPost:  " bajo licencias abiertas o Creative Commons (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd). Consulta el detalle de cada traducción en Fuentes para ver su atribución.",
 		helpFiveDayPre:     "El plan de lectura bíblica de cinco días 2027 se ofrece por cortesía de Lower Light Publications / ",
 		helpFiveDayPost:    ".",
+		groupTranslations:  "Traducciones por idioma",
+		groupPlans:         "Planes de lectura",
 	},
 }
 
