@@ -99,6 +99,46 @@ func ListChapters(data []byte) ([]int, error) {
 // AssembleOptions configures optional assembly behavior for USX documents.
 type AssembleOptions struct {
 	KeySectionHeadings bool
+	// BlockIDPrefix, when non-empty, formats block IDs deterministically as
+	// "<BlockIDPrefix>-r<rangeIndex>-b-<NNNN>" so toggling optional ranges never
+	// shifts surrounding block IDs.
+	BlockIDPrefix string
+	// RangeIndices optionally maps each ref in refs to its original index within
+	// the reading's full Ranges slice.
+	RangeIndices []int
+}
+
+// NoticeDocument returns a valid LongMorseDocument placeholder for a missing
+// or unavailable reading book/slice. It uses a visual-only annotation run with
+// non-hideable annotationType "notice" so auto-advance continues without
+// keying error text in Morse or being hidden by showSectionHeadings.
+func NoticeDocument(pluginID, unitID, language, title, notice, warning string) *Document {
+	warnings := []string{}
+	if strings.TrimSpace(warning) != "" {
+		warnings = append(warnings, warning)
+	}
+	return &Document{
+		SchemaVersion: 1,
+		PluginID:      pluginID,
+		UnitID:        unitID,
+		ParserVersion: 1,
+		Language:      language,
+		Title:         title,
+		Role:          "bodymatter",
+		Header:        &Header{Display: title, AnnounceInMorse: title},
+		Blocks: []Block{{
+			BlockID: "notice-0001",
+			Kind:    "heading",
+			Level:   2,
+			Runs: []Run{{
+				Kind:           "annotation",
+				AnnotationType: "notice",
+				Label:          notice,
+				Playability:    "visual-only",
+			}},
+		}},
+		Warnings: warnings,
+	}
 }
 
 // AssembleChapter parses a single chapter from bookUSX into a LongMorseDocument.
@@ -115,17 +155,29 @@ func AssemblePassages(pluginID, unitID, language, title string, books map[string
 		opt = opts[0]
 	}
 	var blocks []Block
-	for _, ref := range refs {
+	warnings := []string{}
+	seenWarnings := make(map[string]bool)
+	for i, ref := range refs {
 		data, ok := books[ref.Book]
 		if !ok {
 			return nil, ErrChapterNotFound
 		}
-		chBlocks, found, err := parseChapterBlocks(data, ref, len(blocks), opt)
+		rangeIdx := i
+		if i < len(opt.RangeIndices) {
+			rangeIdx = opt.RangeIndices[i]
+		}
+		chBlocks, chWarnings, found, err := parseChapterBlocks(data, ref, len(blocks), rangeIdx, opt)
 		if err != nil {
 			return nil, err
 		}
 		if !found {
 			return nil, ErrChapterNotFound
+		}
+		for _, w := range chWarnings {
+			if !seenWarnings[w] {
+				seenWarnings[w] = true
+				warnings = append(warnings, w)
+			}
 		}
 		blocks = append(blocks, chBlocks...)
 	}
@@ -142,22 +194,75 @@ func AssemblePassages(pluginID, unitID, language, title string, books map[string
 		Role:          "bodymatter",
 		Header:        &Header{Display: title, AnnounceInMorse: title},
 		Blocks:        blocks,
-		Warnings:      []string{},
+		Warnings:      warnings,
 	}, nil
 }
 
 type parserState struct {
 	ref                PassageRef
 	keySectionHeadings bool
+	blockIDPrefix      string
+	rangeIndex         int
 	activeChap         int
-	foundChap    bool
-	skipDepth    int
-	inPara       bool
-	paraStyle    string
-	curRuns      []Run
-	curPoetry    [][]Run
-	blocks       []Block
-	blockCounter int
+	foundChap          bool
+	activeVerseFrom    int
+	activeVerseTo      int
+	activeVerseRaw     string
+	activeVerseHasSub  bool
+	skipDepth          int
+	inPara             bool
+	paraStyle          string
+	curRuns            []Run
+	curPoetry          [][]Run
+	pendingHeadings    []Block
+	blocks             []Block
+	blockCounter       int
+	warnings           []string
+	seenWarnings       map[string]bool
+}
+
+func (p *parserState) isRangeFiltered() bool {
+	return p.ref.VerseFrom > 0 || p.ref.VerseTo > 0
+}
+
+func (p *parserState) isActiveVerseIncluded() bool {
+	if !p.isRangeFiltered() {
+		return true
+	}
+	if p.activeVerseFrom == 0 {
+		return false
+	}
+	return verseOverlaps(p.activeVerseFrom, p.activeVerseTo, p.ref.VerseFrom, p.ref.VerseTo)
+}
+
+func (p *parserState) addWarning(msg string) {
+	if p.seenWarnings == nil {
+		p.seenWarnings = make(map[string]bool)
+	}
+	if p.seenWarnings[msg] {
+		return
+	}
+	p.seenWarnings[msg] = true
+	p.warnings = append(p.warnings, msg)
+}
+
+func (p *parserState) nextBlockID() string {
+	p.blockCounter++
+	if p.blockIDPrefix != "" {
+		return fmt.Sprintf("%s-r%d-b-%04d", p.blockIDPrefix, p.rangeIndex, p.blockCounter)
+	}
+	return fmt.Sprintf("%s-%d-b-%04d", p.ref.Book, p.ref.Chapter, p.blockCounter)
+}
+
+func (p *parserState) emitPendingHeadings() {
+	if len(p.pendingHeadings) == 0 {
+		return
+	}
+	for _, h := range p.pendingHeadings {
+		h.BlockID = p.nextBlockID()
+		p.blocks = append(p.blocks, h)
+	}
+	p.pendingHeadings = nil
 }
 
 func (p *parserState) flushBlock() {
@@ -171,20 +276,44 @@ func (p *parserState) flushBlock() {
 	}
 	switch paraKind(p.paraStyle) {
 	case "heading":
-		p.blockCounter++
+		hRuns := wrapHeadingRuns(runs, p.keySectionHeadings)
+		if len(hRuns) == 0 {
+			return
+		}
+		hBlock := Block{
+			Kind:  "heading",
+			Level: 2,
+			Runs:  hRuns,
+		}
+		if p.isRangeFiltered() {
+			p.pendingHeadings = append(p.pendingHeadings, hBlock)
+		} else {
+			hBlock.BlockID = p.nextBlockID()
+			p.blocks = append(p.blocks, hBlock)
+		}
+	case "superscription":
+		if p.isRangeFiltered() && p.ref.VerseFrom > 1 {
+			return
+		}
+		sRuns := wrapAnnotationRuns(runs, "superscription", "visual-only")
+		if len(sRuns) == 0 {
+			return
+		}
+		p.emitPendingHeadings()
 		p.blocks = append(p.blocks, Block{
-			BlockID: fmt.Sprintf("%s-%d-b-%04d", p.ref.Book, p.ref.Chapter, p.blockCounter),
+			BlockID: p.nextBlockID(),
 			Kind:    "heading",
 			Level:   2,
-			Runs:    wrapHeadingRuns(runs, p.keySectionHeadings),
+			Runs:    sRuns,
 		})
 	case "poetry":
+		p.emitPendingHeadings()
 		p.curPoetry = append(p.curPoetry, runs)
 	case "prose":
 		p.flushPoetry()
-		p.blockCounter++
+		p.emitPendingHeadings()
 		p.blocks = append(p.blocks, Block{
-			BlockID: fmt.Sprintf("%s-%d-b-%04d", p.ref.Book, p.ref.Chapter, p.blockCounter),
+			BlockID: p.nextBlockID(),
 			Kind:    "prose",
 			Runs:    runs,
 		})
@@ -195,20 +324,21 @@ func (p *parserState) flushPoetry() {
 	if len(p.curPoetry) == 0 {
 		return
 	}
-	p.blockCounter++
 	p.blocks = append(p.blocks, Block{
-		BlockID: fmt.Sprintf("%s-%d-b-%04d", p.ref.Book, p.ref.Chapter, p.blockCounter),
+		BlockID: p.nextBlockID(),
 		Kind:    "poetry",
 		Lines:   p.curPoetry,
 	})
 	p.curPoetry = nil
 }
 
-func parseChapterBlocks(data []byte, ref PassageRef, _ int, opt AssembleOptions) ([]Block, bool, error) {
+func parseChapterBlocks(data []byte, ref PassageRef, _ int, rangeIndex int, opt AssembleOptions) ([]Block, []string, bool, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	p := parserState{
 		ref:                ref,
 		keySectionHeadings: opt.KeySectionHeadings,
+		blockIDPrefix:      opt.BlockIDPrefix,
+		rangeIndex:         rangeIndex,
 	}
 
 	for {
@@ -217,7 +347,7 @@ func parseChapterBlocks(data []byte, ref PassageRef, _ int, opt AssembleOptions)
 			break
 		}
 		if err != nil {
-			return nil, false, fmt.Errorf("%w: %v", ErrMalformedXML, err)
+			return nil, nil, false, fmt.Errorf("%w: %v", ErrMalformedXML, err)
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -230,7 +360,8 @@ func parseChapterBlocks(data []byte, ref PassageRef, _ int, opt AssembleOptions)
 	}
 	p.flushBlock()
 	p.flushPoetry()
-	return p.blocks, p.foundChap, nil
+	p.pendingHeadings = nil
+	return p.blocks, p.warnings, p.foundChap, nil
 }
 
 func (p *parserState) handleStart(se xml.StartElement) {
@@ -258,6 +389,11 @@ func (p *parserState) handleChapterStart(attrs []xml.Attr) {
 		}
 		p.flushBlock()
 		p.flushPoetry()
+		p.pendingHeadings = nil
+		p.activeVerseFrom = 0
+		p.activeVerseTo = 0
+		p.activeVerseRaw = ""
+		p.activeVerseHasSub = false
 		p.activeChap = n
 		if n == p.ref.Chapter {
 			p.foundChap = true
@@ -267,6 +403,11 @@ func (p *parserState) handleChapterStart(attrs []xml.Attr) {
 	if attrVal(attrs, "eid") != "" {
 		p.flushBlock()
 		p.flushPoetry()
+		p.pendingHeadings = nil
+		p.activeVerseFrom = 0
+		p.activeVerseTo = 0
+		p.activeVerseRaw = ""
+		p.activeVerseHasSub = false
 		p.activeChap = 0
 	}
 }
@@ -288,12 +429,32 @@ func (p *parserState) handleVerseStart(attrs []xml.Attr) {
 		return
 	}
 	if num := strings.TrimSpace(attrVal(attrs, "number")); num != "" {
+		from, to, hasSub := parseVerseNumber(num)
+		p.activeVerseFrom = from
+		p.activeVerseTo = to
+		p.activeVerseRaw = num
+		p.activeVerseHasSub = hasSub
+		if !p.isActiveVerseIncluded() {
+			// A heading buffered before an excluded verse belongs to that excluded verse.
+			p.pendingHeadings = nil
+			return
+		}
+		if hasSub && p.isRangeFiltered() {
+			p.addWarning(fmt.Sprintf("sub-verse marker %s included as full verse", num))
+		}
 		p.curRuns = append(p.curRuns, Run{
 			Kind:           "annotation",
 			AnnotationType: "verse",
 			Label:          num,
 			Playability:    "visual-only",
 		})
+		return
+	}
+	if attrVal(attrs, "eid") != "" {
+		p.activeVerseFrom = 0
+		p.activeVerseTo = 0
+		p.activeVerseRaw = ""
+		p.activeVerseHasSub = false
 	}
 }
 
@@ -315,10 +476,14 @@ func (p *parserState) handleText(text string) {
 	if p.skipDepth > 0 || !p.inPara || p.activeChap != p.ref.Chapter {
 		return
 	}
-	if paraKind(p.paraStyle) == "skip" {
+	kind := paraKind(p.paraStyle)
+	if kind == "skip" {
 		return
 	}
 	if text == "" {
+		return
+	}
+	if (kind == "prose" || kind == "poetry") && p.isRangeFiltered() && !p.isActiveVerseIncluded() {
 		return
 	}
 	p.curRuns = append(p.curRuns, Run{Kind: "text", Text: text})
@@ -328,6 +493,8 @@ func paraKind(style string) string {
 	switch style {
 	case "s", "s1", "s2", "s3", "ms", "ms1", "ms2":
 		return "heading"
+	case "d":
+		return "superscription"
 	case "q", "q1", "q2", "q3", "qm", "qm1", "qm2", "qr":
 		return "poetry"
 	case "p", "m", "pi", "pi1", "pi2", "pc", "nb", "li", "li1", "li2":
@@ -337,11 +504,72 @@ func paraKind(style string) string {
 	}
 }
 
+func parseVerseNumber(raw string) (from, to int, hasSub bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, 0, false
+	}
+	left, right, isRange := strings.Cut(s, "-")
+	from, subL := parseSingleVerse(left)
+	if from == 0 {
+		return 0, 0, subL
+	}
+	if !isRange {
+		return from, from, subL
+	}
+	to, subR := parseSingleVerse(right)
+	if to == 0 {
+		to = from
+	}
+	if to < from {
+		from, to = to, from
+	}
+	return from, to, subL || subR
+}
+
+func parseSingleVerse(s string) (num int, hasSub bool) {
+	s = strings.TrimSpace(s)
+	digitsEnd := 0
+	for digitsEnd < len(s) && s[digitsEnd] >= '0' && s[digitsEnd] <= '9' {
+		digitsEnd++
+	}
+	if digitsEnd == 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s[:digitsEnd])
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	rest := strings.TrimSpace(s[digitsEnd:])
+	return n, rest != ""
+}
+
+func verseOverlaps(vFrom, vTo, refFrom, refTo int) bool {
+	if refFrom == 0 && refTo == 0 {
+		return true
+	}
+	if refFrom == 0 {
+		return vFrom <= refTo
+	}
+	if refTo == 0 {
+		return vTo >= refFrom
+	}
+	return vFrom <= refTo && vTo >= refFrom
+}
+
 func shouldSkipPara(style string) bool {
 	return paraKind(style) == "skip"
 }
 
 func wrapHeadingRuns(runs []Run, keySectionHeadings bool) []Run {
+	playability := "visual-only"
+	if keySectionHeadings {
+		playability = "keyed"
+	}
+	return wrapAnnotationRuns(runs, "heading", playability)
+}
+
+func wrapAnnotationRuns(runs []Run, annotationType, playability string) []Run {
 	var b strings.Builder
 	for _, r := range runs {
 		if r.Kind == "text" {
@@ -352,13 +580,9 @@ func wrapHeadingRuns(runs []Run, keySectionHeadings bool) []Run {
 	if label == "" {
 		return nil
 	}
-	playability := "visual-only"
-	if keySectionHeadings {
-		playability = "keyed"
-	}
 	return []Run{{
 		Kind:           "annotation",
-		AnnotationType: "heading",
+		AnnotationType: annotationType,
 		Label:          label,
 		Playability:    playability,
 	}}

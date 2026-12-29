@@ -17,6 +17,7 @@ import (
 
 	"github.com/LongMorse/LongMorse-Bible/internal/canon"
 	"github.com/LongMorse/LongMorse-Bible/internal/config"
+	"github.com/LongMorse/LongMorse-Bible/internal/plans"
 	"github.com/LongMorse/LongMorse-Bible/internal/upstream"
 	"github.com/LongMorse/LongMorse-Bible/internal/usx"
 )
@@ -36,14 +37,30 @@ var (
 type Server struct {
 	upstream *upstream.Client
 	promoted map[string][]string
+	plans    *plans.Registry
 	mux      *http.ServeMux
 }
 
-// New constructs a Server wired to up and promoted ordering data.
+// New constructs a Server wired to up and promoted ordering data using the
+// default built-in reading-plan registry.
 func New(up *upstream.Client, promoted map[string][]string) *Server {
+	reg, err := plans.LoadDefault()
+	if err != nil {
+		log.Printf("failed to load default reading plans: %v", err)
+		reg = &plans.Registry{}
+	}
+	return NewWithPlans(up, promoted, reg)
+}
+
+// NewWithPlans constructs a Server wired to an explicit reading-plan registry.
+func NewWithPlans(up *upstream.Client, promoted map[string][]string, reg *plans.Registry) *Server {
+	if reg == nil {
+		reg = &plans.Registry{}
+	}
 	s := &Server{
 		upstream: up,
 		promoted: promoted,
+		plans:    reg,
 		mux:      http.NewServeMux(),
 	}
 	s.mux.HandleFunc("GET /v1/healthz", s.handleHealthz)
@@ -161,7 +178,20 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	if node == "" {
 		// Root browse: list languages with non-obsolete allowed translations, prioritizing UI language.
 		nodes := s.buildLanguageNodes(m, uiLang)
+		if len(s.plans.Plans()) > 0 {
+			nodes = append(nodes, map[string]any{
+				"id":           "plans",
+				"kind":         "group",
+				"title":        "Reading Plans",
+				"workId":       "plans",
+				"workTitle":    "Reading Plans",
+				"libraryEntry": false,
+			})
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
+		return
+	}
+	if s.handleBrowsePlans(w, m, node, uiLang) {
 		return
 	}
 	if strings.HasPrefix(node, "lang:") {
@@ -257,8 +287,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Metadata-only search: match translation names, abbreviations, IDs, or language codes.
+	// Metadata-only search: match reading plans, translation names, abbreviations, IDs, or language codes.
 	var nodes []map[string]any
+	for _, p := range s.plans.Search(q) {
+		nodes = append(nodes, planGroupBrowseNode(p))
+	}
 	langOrder := s.sortedLanguages(m, uiLang)
 	for _, langCode := range langOrder {
 		ids := s.orderedTranslations(m, langCode, false)
@@ -282,6 +315,10 @@ func (s *Server) handleOutline(w http.ResponseWriter, r *http.Request) {
 	workRef := strings.TrimSpace(r.PathValue("workRef"))
 	if !validateRef(workRef) {
 		writeError(w, http.StatusBadRequest, "invalid_work_ref", "invalid translation identifier")
+		return
+	}
+	if strings.HasPrefix(workRef, "plan/") {
+		s.handlePlanOutline(w, r, workRef)
 		return
 	}
 	if !translationIDRe.MatchString(workRef) {
@@ -444,6 +481,10 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
 	unitID := strings.TrimSpace(r.PathValue("unitId"))
 	if !validateRef(unitID) {
 		writeError(w, http.StatusBadRequest, "invalid_unit_id", "invalid unit identifier")
+		return
+	}
+	if strings.HasPrefix(unitID, "plan/") {
+		s.handlePlanContent(w, r, unitID)
 		return
 	}
 	parts := strings.Split(unitID, "/")
