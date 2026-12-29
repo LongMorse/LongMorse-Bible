@@ -24,6 +24,11 @@ var protestantChapterCounts = map[string]int{
 	"jud": 1, "rev": 22,
 }
 
+type fiveDayChapterKey struct {
+	book string
+	ch   int
+}
+
 func TestFiveDay2027Invariants(t *testing.T) {
 	reg, err := plans.LoadDefault()
 	if err != nil {
@@ -37,11 +42,7 @@ func TestFiveDay2027Invariants(t *testing.T) {
 		t.Fatalf("weeks = %d, want 52", len(plan.Sections))
 	}
 
-	type chKey struct {
-		book string
-		ch   int
-	}
-	seen := make(map[chKey]int, 1189)
+	seen := make(map[fiveDayChapterKey]int, 1189)
 	totalEntries := 0
 	ntCountFull := 0
 	for _, sec := range plan.Sections {
@@ -50,52 +51,74 @@ func TestFiveDay2027Invariants(t *testing.T) {
 		}
 		totalEntries += len(sec.Entries)
 		for _, entry := range sec.Entries {
-			seenReadingID := make(map[string]bool, len(entry.Readings))
-			for _, rd := range entry.Readings {
-				if seenReadingID[rd.ID] {
-					t.Fatalf("duplicate reading ID %s in %s", rd.ID, entry.ID)
-				}
-				seenReadingID[rd.ID] = true
-				if len(rd.Ranges) == 0 {
-					t.Fatalf("reading %s/%s has no ranges", entry.ID, rd.ID)
-				}
-				if rd.MatchesTrack("nt") {
-					ntCountFull++
-				}
-				book := rd.Ranges[0].Book
-				maxCh, validBook := protestantChapterCounts[book]
-				if !validBook {
-					t.Fatalf("unknown Protestant book code %q in %s/%s", book, entry.ID, rd.ID)
-				}
-				for _, ref := range rd.Ranges {
-					if ref.Book != book {
-						t.Fatalf("reading %s/%s mixes books %s and %s", entry.ID, rd.ID, book, ref.Book)
-					}
-					if ref.Chapter < 1 || ref.Chapter > maxCh {
-						t.Fatalf("out-of-range chapter %s %d in %s/%s", book, ref.Chapter, entry.ID, rd.ID)
-					}
-					if ref.VerseFrom != 0 || ref.VerseTo != 0 || ref.Optional {
-						t.Fatalf("five-day-2027 must be whole chapters only: %+v", ref)
-					}
-					seen[chKey{book, ref.Chapter}]++
-				}
-			}
+			ntCountFull += assertFiveDayEntry(t, entry, seen)
 		}
 	}
 	if totalEntries != 260 {
 		t.Fatalf("total entries = %d, want 260", totalEntries)
 	}
+	assertFiveDayChapterCoverage(t, seen)
+	assertFiveDaySpecialReadings(t, reg)
+	assertFiveDayNTTrack(t, plan, ntCountFull)
+}
+
+func assertFiveDayEntry(t *testing.T, entry plans.PlanEntry, seen map[fiveDayChapterKey]int) int {
+	t.Helper()
+	seenReadingID := make(map[string]bool, len(entry.Readings))
+	ntCount := 0
+	for _, rd := range entry.Readings {
+		if seenReadingID[rd.ID] {
+			t.Fatalf("duplicate reading ID %s in %s", rd.ID, entry.ID)
+		}
+		seenReadingID[rd.ID] = true
+		if len(rd.Ranges) == 0 {
+			t.Fatalf("reading %s/%s has no ranges", entry.ID, rd.ID)
+		}
+		if rd.MatchesTrack("nt") {
+			ntCount++
+		}
+		assertFiveDayRanges(t, entry.ID, rd, seen)
+	}
+	return ntCount
+}
+
+func assertFiveDayRanges(t *testing.T, entryID string, rd plans.PlanReading, seen map[fiveDayChapterKey]int) {
+	t.Helper()
+	book := rd.Ranges[0].Book
+	maxCh, validBook := protestantChapterCounts[book]
+	if !validBook {
+		t.Fatalf("unknown Protestant book code %q in %s/%s", book, entryID, rd.ID)
+	}
+	for _, ref := range rd.Ranges {
+		if ref.Book != book {
+			t.Fatalf("reading %s/%s mixes books %s and %s", entryID, rd.ID, book, ref.Book)
+		}
+		if ref.Chapter < 1 || ref.Chapter > maxCh {
+			t.Fatalf("out-of-range chapter %s %d in %s/%s", book, ref.Chapter, entryID, rd.ID)
+		}
+		if ref.VerseFrom != 0 || ref.VerseTo != 0 || ref.Optional {
+			t.Fatalf("five-day-2027 must be whole chapters only: %+v", ref)
+		}
+		seen[fiveDayChapterKey{book, ref.Chapter}]++
+	}
+}
+
+func assertFiveDayChapterCoverage(t *testing.T, seen map[fiveDayChapterKey]int) {
+	t.Helper()
 	if len(seen) != 1189 {
 		t.Fatalf("unique chapters = %d, want 1189", len(seen))
 	}
 	for book, maxCh := range protestantChapterCounts {
 		for ch := 1; ch <= maxCh; ch++ {
-			if seen[chKey{book, ch}] != 1 {
-				t.Fatalf("chapter %s %d count = %d, want 1", book, ch, seen[chKey{book, ch}])
+			if seen[fiveDayChapterKey{book, ch}] != 1 {
+				t.Fatalf("chapter %s %d count = %d, want 1", book, ch, seen[fiveDayChapterKey{book, ch}])
 			}
 		}
 	}
+}
 
+func assertFiveDaySpecialReadings(t *testing.T, reg *plans.Registry) {
+	t.Helper()
 	// Verify exact non-canonical chapter ordering is preserved.
 	_, _, jer, ok := reg.LookupReading("five-day-2027", "w41-d1", "jer-27-28-29-24")
 	if !ok {
@@ -122,7 +145,10 @@ func TestFiveDay2027Invariants(t *testing.T) {
 	if !ok || len(mal.Ranges) != 4 {
 		t.Fatalf("malachi expansion unexpected: ok=%v %+v", ok, mal)
 	}
+}
 
+func assertFiveDayNTTrack(t *testing.T, plan plans.ReadingPlan, ntCountFull int) {
+	t.Helper()
 	// Verify NT-only track preserves exact reading IDs and excludes all OT readings.
 	ntSections := plan.FilteredSections(true, "nt")
 	ntCount := 0

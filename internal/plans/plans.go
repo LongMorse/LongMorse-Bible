@@ -154,49 +154,63 @@ func Validate(p ReadingPlan) error {
 	seenSections := make(map[string]bool, len(p.Sections))
 	seenEntries := make(map[string]bool)
 	for _, sec := range p.Sections {
-		if !IsValidSlug(sec.ID) {
-			return fmt.Errorf("%w: plan %q invalid section id %q", ErrInvalidPlan, p.ID, sec.ID)
+		if err := validateSection(p.ID, sec, seenSections, seenEntries); err != nil {
+			return err
 		}
-		if seenSections[sec.ID] {
-			return fmt.Errorf("%w: plan %q duplicate section id %q", ErrInvalidPlan, p.ID, sec.ID)
+	}
+	return nil
+}
+
+func validateSection(planID string, sec PlanSection, seenSections, seenEntries map[string]bool) error {
+	if !IsValidSlug(sec.ID) {
+		return fmt.Errorf("%w: plan %q invalid section id %q", ErrInvalidPlan, planID, sec.ID)
+	}
+	if seenSections[sec.ID] {
+		return fmt.Errorf("%w: plan %q duplicate section id %q", ErrInvalidPlan, planID, sec.ID)
+	}
+	seenSections[sec.ID] = true
+	if strings.TrimSpace(sec.Title) == "" {
+		return fmt.Errorf("%w: plan %q section %q has empty title", ErrInvalidPlan, planID, sec.ID)
+	}
+	if len(sec.Entries) == 0 {
+		return fmt.Errorf("%w: plan %q section %q has no entries", ErrInvalidPlan, planID, sec.ID)
+	}
+	for _, entry := range sec.Entries {
+		if err := validateEntry(planID, entry, seenEntries); err != nil {
+			return err
 		}
-		seenSections[sec.ID] = true
-		if strings.TrimSpace(sec.Title) == "" {
-			return fmt.Errorf("%w: plan %q section %q has empty title", ErrInvalidPlan, p.ID, sec.ID)
+	}
+	return nil
+}
+
+func validateEntry(planID string, entry PlanEntry, seenEntries map[string]bool) error {
+	if !IsValidSlug(entry.ID) {
+		return fmt.Errorf("%w: plan %q invalid entry id %q", ErrInvalidPlan, planID, entry.ID)
+	}
+	if seenEntries[entry.ID] {
+		return fmt.Errorf("%w: plan %q duplicate entry id %q", ErrInvalidPlan, planID, entry.ID)
+	}
+	seenEntries[entry.ID] = true
+	if strings.TrimSpace(entry.Title) == "" {
+		return fmt.Errorf("%w: plan %q entry %q has empty title", ErrInvalidPlan, planID, entry.ID)
+	}
+	if len(entry.Readings) == 0 {
+		return fmt.Errorf("%w: plan %q entry %q has no readings", ErrInvalidPlan, planID, entry.ID)
+	}
+	seenReadings := make(map[string]bool, len(entry.Readings))
+	for _, rd := range entry.Readings {
+		if !IsValidSlug(rd.ID) {
+			return fmt.Errorf("%w: plan %q entry %q invalid reading id %q", ErrInvalidPlan, planID, entry.ID, rd.ID)
 		}
-		if len(sec.Entries) == 0 {
-			return fmt.Errorf("%w: plan %q section %q has no entries", ErrInvalidPlan, p.ID, sec.ID)
+		if seenReadings[rd.ID] {
+			return fmt.Errorf("%w: plan %q entry %q duplicate reading id %q", ErrInvalidPlan, planID, entry.ID, rd.ID)
 		}
-		for _, entry := range sec.Entries {
-			if !IsValidSlug(entry.ID) {
-				return fmt.Errorf("%w: plan %q invalid entry id %q", ErrInvalidPlan, p.ID, entry.ID)
-			}
-			if seenEntries[entry.ID] {
-				return fmt.Errorf("%w: plan %q duplicate entry id %q", ErrInvalidPlan, p.ID, entry.ID)
-			}
-			seenEntries[entry.ID] = true
-			if strings.TrimSpace(entry.Title) == "" {
-				return fmt.Errorf("%w: plan %q entry %q has empty title", ErrInvalidPlan, p.ID, entry.ID)
-			}
-			if len(entry.Readings) == 0 {
-				return fmt.Errorf("%w: plan %q entry %q has no readings", ErrInvalidPlan, p.ID, entry.ID)
-			}
-			seenReadings := make(map[string]bool, len(entry.Readings))
-			for _, rd := range entry.Readings {
-				if !IsValidSlug(rd.ID) {
-					return fmt.Errorf("%w: plan %q entry %q invalid reading id %q", ErrInvalidPlan, p.ID, entry.ID, rd.ID)
-				}
-				if seenReadings[rd.ID] {
-					return fmt.Errorf("%w: plan %q entry %q duplicate reading id %q", ErrInvalidPlan, p.ID, entry.ID, rd.ID)
-				}
-				seenReadings[rd.ID] = true
-				if strings.TrimSpace(rd.Title) == "" {
-					return fmt.Errorf("%w: plan %q entry %q reading %q has empty title", ErrInvalidPlan, p.ID, entry.ID, rd.ID)
-				}
-				if err := validateReadingRanges(p.ID, entry.ID, rd); err != nil {
-					return err
-				}
-			}
+		seenReadings[rd.ID] = true
+		if strings.TrimSpace(rd.Title) == "" {
+			return fmt.Errorf("%w: plan %q entry %q reading %q has empty title", ErrInvalidPlan, planID, entry.ID, rd.ID)
+		}
+		if err := validateReadingRanges(planID, entry.ID, rd); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -328,24 +342,7 @@ func (r PlanReading) Book() string {
 func (p ReadingPlan) FilteredSections(showDaily bool, track string) []PlanSection {
 	var sections []PlanSection
 	for _, sec := range p.Sections {
-		var entries []PlanEntry
-		for _, entry := range sec.Entries {
-			if entry.IsDaily && !showDaily {
-				continue
-			}
-			var readings []PlanReading
-			for _, rd := range entry.Readings {
-				if rd.MatchesTrack(track) {
-					readings = append(readings, rd)
-				}
-			}
-			if len(readings) == 0 {
-				continue
-			}
-			eCopy := entry
-			eCopy.Readings = readings
-			entries = append(entries, eCopy)
-		}
+		entries := filterEntries(sec.Entries, showDaily, track)
 		if len(entries) == 0 {
 			continue
 		}
@@ -354,6 +351,33 @@ func (p ReadingPlan) FilteredSections(showDaily bool, track string) []PlanSectio
 		sections = append(sections, sCopy)
 	}
 	return sections
+}
+
+func filterEntries(in []PlanEntry, showDaily bool, track string) []PlanEntry {
+	var entries []PlanEntry
+	for _, entry := range in {
+		if entry.IsDaily && !showDaily {
+			continue
+		}
+		readings := filterReadings(entry.Readings, track)
+		if len(readings) == 0 {
+			continue
+		}
+		eCopy := entry
+		eCopy.Readings = readings
+		entries = append(entries, eCopy)
+	}
+	return entries
+}
+
+func filterReadings(in []PlanReading, track string) []PlanReading {
+	var readings []PlanReading
+	for _, rd := range in {
+		if rd.MatchesTrack(track) {
+			readings = append(readings, rd)
+		}
+	}
+	return readings
 }
 
 // IsValidSlug reports whether s is a valid flat reading-plan identifier slug.

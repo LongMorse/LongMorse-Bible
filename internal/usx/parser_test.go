@@ -40,16 +40,6 @@ func TestListChaptersAndAssembleChapter(t *testing.T) {
 	if doc.Blocks[0].Kind != "heading" || doc.Blocks[0].Runs[0].Label != "A Greeting" || doc.Blocks[0].Runs[0].Playability != "visual-only" {
 		t.Fatalf("expected visual-only heading block first, got %+v", doc.Blocks[0])
 	}
-	keyedDoc, err := usx.AssembleChapter("bible", "eng_bsb/3jn/1", "en", "3 John 1", []byte(sampleUSX), usx.PassageRef{
-		Book:    "3jn",
-		Chapter: 1,
-	}, usx.AssembleOptions{KeySectionHeadings: true})
-	if err != nil {
-		t.Fatalf("AssembleChapter(keyed): %v", err)
-	}
-	if keyedDoc.Blocks[0].Kind != "heading" || keyedDoc.Blocks[0].Runs[0].Playability != "keyed" {
-		t.Fatalf("expected keyed heading block, got %+v", keyedDoc.Blocks[0])
-	}
 	if doc.Blocks[1].Kind != "prose" || doc.Blocks[1].Runs[0].AnnotationType != "verse" || doc.Blocks[1].Runs[0].Label != "1" {
 		t.Fatalf("expected prose block with verse 1 annotation, got %+v", doc.Blocks[1])
 	}
@@ -60,7 +50,21 @@ func TestListChaptersAndAssembleChapter(t *testing.T) {
 	if last.Kind != "poetry" || last.Lines[0][0].Label != "2-3" {
 		t.Fatalf("expected poetry block with verse range 2-3, got %+v", last)
 	}
+	assertSampleChapterKeyedAndErrors(t)
+}
 
+func assertSampleChapterKeyedAndErrors(t *testing.T) {
+	t.Helper()
+	keyedDoc, err := usx.AssembleChapter("bible", "eng_bsb/3jn/1", "en", "3 John 1", []byte(sampleUSX), usx.PassageRef{
+		Book:    "3jn",
+		Chapter: 1,
+	}, usx.AssembleOptions{KeySectionHeadings: true})
+	if err != nil {
+		t.Fatalf("AssembleChapter(keyed): %v", err)
+	}
+	if keyedDoc.Blocks[0].Kind != "heading" || keyedDoc.Blocks[0].Runs[0].Playability != "keyed" {
+		t.Fatalf("expected keyed heading block, got %+v", keyedDoc.Blocks[0])
+	}
 	if _, err := usx.AssembleChapter("bible", "eng_bsb/3jn/9", "en", "3 John 9", []byte(sampleUSX), usx.PassageRef{Book: "3jn", Chapter: 9}); !errors.Is(err, usx.ErrChapterNotFound) {
 		t.Fatalf("expected ErrChapterNotFound, got %v", err)
 	}
@@ -88,6 +92,13 @@ const rangedUSX = `<?xml version="1.0" encoding="utf-8"?>
 </usx>`
 
 func TestVerseRangeSlicingHeadingsSuperscriptionsAndWarnings(t *testing.T) {
+	assertVerseRangeSlice3To5(t)
+	assertSubVerseAndSuperscription(t)
+	assertOpenAndMultiRangePassages(t)
+}
+
+func assertVerseRangeSlice3To5(t *testing.T) {
+	t.Helper()
 	// Range 3..5 overlaps milestone 2-4, buffers "Included Heading", drops "Excluded Heading",
 	// drops superscription (VerseFrom > 1), drops "Trailing Heading" and verse 6.
 	doc, err := usx.AssembleChapter("bible", "plan/p/eng/e/r", "en", "Ps 1:3-5", []byte(rangedUSX), usx.PassageRef{
@@ -111,7 +122,10 @@ func TestVerseRangeSlicingHeadingsSuperscriptionsAndWarnings(t *testing.T) {
 	if doc.Blocks[2].Kind != "prose" || doc.Blocks[2].Runs[0].Label != "5" {
 		t.Fatalf("unexpected prose block: %+v", doc.Blocks[2])
 	}
+}
 
+func assertSubVerseAndSuperscription(t *testing.T) {
+	t.Helper()
 	// Range 1..1 includes superscription (visual-only) and sub-verse markers with warnings.
 	subDoc, err := usx.AssembleChapter("bible", "plan/p/eng/e/r1", "en", "Ps 1:1", []byte(rangedUSX), usx.PassageRef{
 		Book:      "psa",
@@ -134,7 +148,10 @@ func TestVerseRangeSlicingHeadingsSuperscriptionsAndWarnings(t *testing.T) {
 	if !hasSuper {
 		t.Fatalf("expected visual-only superscription block in %+v", subDoc.Blocks)
 	}
+}
 
+func assertOpenAndMultiRangePassages(t *testing.T) {
+	t.Helper()
 	// Open start (VerseFrom: 0, VerseTo: 1) and open end (VerseFrom: 6, VerseTo: 0).
 	openStart, err := usx.AssembleChapter("bible", "u", "en", "T", []byte(rangedUSX), usx.PassageRef{Book: "psa", Chapter: 1, VerseTo: 1})
 	if err != nil || len(openStart.Blocks) == 0 {

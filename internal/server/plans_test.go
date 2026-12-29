@@ -167,10 +167,42 @@ func newPlanTestServer(t *testing.T, bookFetchCount *atomic.Int32, matStatus int
 	return server.NewWithPlans(upstream.NewClient(upSrv.URL, bookCache), promoted, testPlanRegistry(t))
 }
 
+func assertStatusCodes(t *testing.T, srv http.Handler, cases map[string]int) {
+	t.Helper()
+	for path, want := range cases {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != want {
+			t.Fatalf("GET %s = %d, want %d", path, rec.Code, want)
+		}
+	}
+}
+
 func TestReadingPlanBrowseSearchOutlineAndContent(t *testing.T) {
 	var fetches atomic.Int32
 	srv := newPlanTestServer(t, &fetches, http.StatusNotFound, "")
 
+	assertPlanBrowseAndSearch(t, srv)
+	assertPlanOutlines(t, srv)
+
+	// Zero upstream book fetches across all browse, search, and outline calls.
+	if got := fetches.Load(); got != 0 {
+		t.Fatalf("expected 0 upstream book fetches during browse/search/outline, got %d", got)
+	}
+
+	assertStatusCodes(t, srv, map[string]int{
+		"/v1/content/plan/a/b/c":                            http.StatusBadRequest,
+		"/v1/content/plan/Bad/eng_bsb/w01-d1/gen-1":         http.StatusBadRequest,
+		"/v1/content/plan/five-day-test/eng_bsb/w01-d1/nop": http.StatusNotFound,
+		"/v1/content/plan/five-day-test/nope/w01-d1/gen-1":  http.StatusNotFound,
+	})
+	assertPlanContentOptionalToggle(t, srv)
+	assertPlanNoticeDocs(t, srv)
+	assertPlanUpstreamFailures(t)
+}
+
+func assertPlanBrowseAndSearch(t *testing.T, srv http.Handler) {
+	t.Helper()
 	// Browse root shows exactly two top-level groups: Translations by Language and Reading Plans.
 	rootBody := assertStatusOK(t, srv, "/v1/browse").Body.String()
 	if !strings.Contains(rootBody, `"id":"translations"`) ||
@@ -198,39 +230,24 @@ func TestReadingPlanBrowseSearchOutlineAndContent(t *testing.T) {
 	if body := assertStatusOK(t, srv, "/v1/browse?node=plan:five-day-test/obsolete:eng").Body.String(); !strings.Contains(body, `"workRef":"plan/five-day-test/eng_old"`) {
 		t.Fatalf("plan obsolete browse unexpected: %s", body)
 	}
-
-	// Browse error cases.
-	for path, want := range map[string]int{
+	assertStatusCodes(t, srv, map[string]int{
 		"/v1/browse?node=plan:Bad/ID":             http.StatusBadRequest,
 		"/v1/browse?node=plan:missing":            http.StatusNotFound,
 		"/v1/browse?node=plan:five-day-test/nope": http.StatusNotFound,
-	} {
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != want {
-			t.Fatalf("GET %s = %d, want %d", path, rec.Code, want)
-		}
-	}
-
-	// Metadata-only search finds reading plan.
+	})
 	if sBody := assertStatusOK(t, srv, "/v1/search?q=five+day").Body.String(); !strings.Contains(sBody, `"id":"plan:five-day-test"`) {
 		t.Fatalf("search missing plan: %s", sBody)
 	}
+}
 
-	// Outline errors.
-	for path, want := range map[string]int{
+func assertPlanOutlines(t *testing.T, srv http.Handler) {
+	t.Helper()
+	assertStatusCodes(t, srv, map[string]int{
 		"/v1/outline/plan/only-two":              http.StatusBadRequest,
 		"/v1/outline/plan/Bad/eng_bsb":           http.StatusBadRequest,
 		"/v1/outline/plan/missing/eng_bsb":       http.StatusNotFound,
 		"/v1/outline/plan/five-day-test/missing": http.StatusNotFound,
-	} {
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != want {
-			t.Fatalf("GET %s = %d, want %d", path, rec.Code, want)
-		}
-	}
-
+	})
 	// Outline returns 3-level hierarchy, keeps missing book marked unavailable,
 	// filters daily and track readings, and aligns canonicalUnitKey across translations.
 	bsbOutline := assertStatusOK(t, srv, "/v1/outline/plan/five-day-test/eng_bsb?bible.showDailyReadings=false&bible.otTrack=semi-continuous").Body.String()
@@ -246,26 +263,10 @@ func TestReadingPlanBrowseSearchOutlineAndContent(t *testing.T) {
 		!strings.Contains(webuOutline, `"canonicalUnitKey":"w01-d1/gen-1"`) {
 		t.Fatalf("unexpected webu outline: %s", webuOutline)
 	}
+}
 
-	// Zero upstream book fetches across all browse, search, and outline calls.
-	if got := fetches.Load(); got != 0 {
-		t.Fatalf("expected 0 upstream book fetches during browse/search/outline, got %d", got)
-	}
-
-	// Content validation errors.
-	for path, want := range map[string]int{
-		"/v1/content/plan/a/b/c":                            http.StatusBadRequest,
-		"/v1/content/plan/Bad/eng_bsb/w01-d1/gen-1":         http.StatusBadRequest,
-		"/v1/content/plan/five-day-test/eng_bsb/w01-d1/nop": http.StatusNotFound,
-		"/v1/content/plan/five-day-test/nope/w01-d1/gen-1":  http.StatusNotFound,
-	} {
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != want {
-			t.Fatalf("GET %s = %d, want %d", path, rec.Code, want)
-		}
-	}
-
+func assertPlanContentOptionalToggle(t *testing.T, srv http.Handler) {
+	t.Helper()
 	// Optional range toggle keeps surrounding block IDs stable (r0 and r2).
 	// Default (omitted) includes optional verses; explicit false omits them.
 	var docNoOpt, docWithOpt usx.Document
@@ -281,7 +282,10 @@ func TestReadingPlanBrowseSearchOutlineAndContent(t *testing.T) {
 	if len(docWithOpt.Blocks) != 4 || docWithOpt.Blocks[2].BlockID != "w01-d1-gen-1-r1-b-0001" || docWithOpt.Blocks[3].BlockID != "w01-d1-gen-1-r2-b-0001" {
 		t.Fatalf("unexpected docWithOpt blocks: %+v", docWithOpt.Blocks)
 	}
+}
 
+func assertPlanNoticeDocs(t *testing.T, srv http.Handler) {
+	t.Helper()
 	// Missing book in manifest, all-optional disabled, empty verse slice, and upstream 404 all return 200 notice docs.
 	for _, path := range []string{
 		"/v1/content/plan/five-day-test/eng_bsb/w01-d1/missing-book",
@@ -297,7 +301,10 @@ func TestReadingPlanBrowseSearchOutlineAndContent(t *testing.T) {
 			t.Fatalf("expected visual-only notice doc for %s, got %+v", path, notice)
 		}
 	}
+}
 
+func assertPlanUpstreamFailures(t *testing.T) {
+	t.Helper()
 	// Transient upstream 503 still returns 503 (never cached as missing).
 	var f503 atomic.Int32
 	srv503 := newPlanTestServer(t, &f503, http.StatusServiceUnavailable, "")

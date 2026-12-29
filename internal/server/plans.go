@@ -164,41 +164,7 @@ func (s *Server) handlePlanOutline(w http.ResponseWriter, r *http.Request, workR
 
 	uiLang := requestLang(r)
 	displayTitle := fmt.Sprintf("%s (%s)", plan.Title, tr.DisplayName(uiLang))
-
-	nodes := make([]map[string]any, 0, len(sections))
-	for _, sec := range sections {
-		entryNodes := make([]map[string]any, 0, len(sec.Entries))
-		for _, entry := range sec.Entries {
-			unitNodes := make([]map[string]any, 0, len(entry.Readings))
-			for _, rd := range entry.Readings {
-				title := rd.Title
-				if !available[rd.Book()] {
-					title += " (unavailable)"
-				}
-				unitID := plans.UnitID(planID, trID, entry.ID, rd.ID)
-				unitNodes = append(unitNodes, map[string]any{
-					"nodeId":           entry.ID + "/" + rd.ID,
-					"kind":             "unit",
-					"title":            title,
-					"unitId":           unitID,
-					"canonicalUnitKey": plans.CanonicalUnitKey(entry.ID, rd.ID),
-					"role":             "bodymatter",
-				})
-			}
-			entryNodes = append(entryNodes, map[string]any{
-				"nodeId":   sec.ID + "/" + entry.ID,
-				"kind":     "group",
-				"title":    entry.Title,
-				"children": unitNodes,
-			})
-		}
-		nodes = append(nodes, map[string]any{
-			"nodeId":   sec.ID,
-			"kind":     "group",
-			"title":    sec.Title,
-			"children": entryNodes,
-		})
-	}
+	nodes := buildPlanOutlineNodes(planID, trID, sections, available)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"workId":          workRef,
@@ -209,6 +175,48 @@ func (s *Server) handlePlanOutline(w http.ResponseWriter, r *http.Request, workR
 		"language":        iso3To2(langPrefix(trID)),
 		"nodes":           nodes,
 	})
+}
+
+func buildPlanOutlineNodes(planID, trID string, sections []plans.PlanSection, available map[string]bool) []map[string]any {
+	nodes := make([]map[string]any, 0, len(sections))
+	for _, sec := range sections {
+		entryNodes := make([]map[string]any, 0, len(sec.Entries))
+		for _, entry := range sec.Entries {
+			entryNodes = append(entryNodes, buildPlanEntryOutlineNode(planID, trID, sec.ID, entry, available))
+		}
+		nodes = append(nodes, map[string]any{
+			"nodeId":   sec.ID,
+			"kind":     "group",
+			"title":    sec.Title,
+			"children": entryNodes,
+		})
+	}
+	return nodes
+}
+
+func buildPlanEntryOutlineNode(planID, trID, secID string, entry plans.PlanEntry, available map[string]bool) map[string]any {
+	unitNodes := make([]map[string]any, 0, len(entry.Readings))
+	for _, rd := range entry.Readings {
+		title := rd.Title
+		if !available[rd.Book()] {
+			title += " (unavailable)"
+		}
+		unitID := plans.UnitID(planID, trID, entry.ID, rd.ID)
+		unitNodes = append(unitNodes, map[string]any{
+			"nodeId":           entry.ID + "/" + rd.ID,
+			"kind":             "unit",
+			"title":            title,
+			"unitId":           unitID,
+			"canonicalUnitKey": plans.CanonicalUnitKey(entry.ID, rd.ID),
+			"role":             "bodymatter",
+		})
+	}
+	return map[string]any{
+		"nodeId":   secID + "/" + entry.ID,
+		"kind":     "group",
+		"title":    entry.Title,
+		"children": unitNodes,
+	}
 }
 
 func resolvePlanTrack(planID string, r *http.Request) string {
@@ -225,13 +233,8 @@ func resolvePlanTrack(planID string, r *http.Request) string {
 }
 
 func (s *Server) handlePlanContent(w http.ResponseWriter, r *http.Request, unitID string) {
-	parts := strings.Split(unitID, "/")
-	if len(parts) != 5 || parts[0] != "plan" {
-		writeError(w, http.StatusBadRequest, "invalid_unit_id", "expected plan/<planId>/<translationId>/<entryId>/<readingId>")
-		return
-	}
-	planID, trID, entryID, readingID := parts[1], parts[2], parts[3], parts[4]
-	if !plans.IsValidSlug(planID) || !translationIDRe.MatchString(trID) || !plans.IsValidSlug(entryID) || !plans.IsValidSlug(readingID) {
+	planID, trID, entryID, readingID, ok := parsePlanUnitID(unitID)
+	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_unit_id", "invalid reading plan unit identifier")
 		return
 	}
@@ -252,36 +255,62 @@ func (s *Server) handlePlanContent(w http.ResponseWriter, r *http.Request, unitI
 	}
 	lang := iso3To2(langPrefix(trID))
 	book := rd.Book()
-	if !slices.ContainsFunc(tr.AvailableBooks(), func(b string) bool {
-		return strings.EqualFold(b, book)
-	}) {
-		msg := fmt.Sprintf("Book %s is not available in %s.", strings.ToUpper(book), trID)
-		writeJSONWithCT(w, http.StatusOK, "application/vnd.longmorse.doc+json",
-			usx.NoticeDocument(pluginID, unitID, lang, rd.Title, msg, msg))
+	if !translationHasBook(tr, book) {
+		writeNoticeDoc(w, unitID, lang, rd.Title, fmt.Sprintf("Book %s is not available in %s.", strings.ToUpper(book), trID))
 		return
 	}
 
 	includeOptional := r.URL.Query().Get(pluginID+".includeOptionalVerses") != "false"
 	active := rd.ActiveRanges(includeOptional)
 	if len(active) == 0 {
-		msg := fmt.Sprintf("No readings selected for %s with current settings.", rd.Title)
-		writeJSONWithCT(w, http.StatusOK, "application/vnd.longmorse.doc+json",
-			usx.NoticeDocument(pluginID, unitID, lang, rd.Title, msg, msg))
+		writeNoticeDoc(w, unitID, lang, rd.Title, fmt.Sprintf("No readings selected for %s with current settings.", rd.Title))
 		return
 	}
 
 	data, err := s.upstream.GetBookUSX(trID, book)
 	if err != nil {
 		if errors.Is(err, upstream.ErrNotFound) {
-			msg := fmt.Sprintf("Book %s was not found in %s.", strings.ToUpper(book), trID)
-			writeJSONWithCT(w, http.StatusOK, "application/vnd.longmorse.doc+json",
-				usx.NoticeDocument(pluginID, unitID, lang, rd.Title, msg, msg))
+			writeNoticeDoc(w, unitID, lang, rd.Title, fmt.Sprintf("Book %s was not found in %s.", strings.ToUpper(book), trID))
 			return
 		}
 		writeUpstreamErr(w, err)
 		return
 	}
+	s.assembleAndWritePlanDoc(w, r, unitID, trID, lang, book, entry, rd, data, active)
+}
 
+func parsePlanUnitID(unitID string) (planID, trID, entryID, readingID string, ok bool) {
+	parts := strings.Split(unitID, "/")
+	if len(parts) != 5 || parts[0] != "plan" {
+		return "", "", "", "", false
+	}
+	planID, trID, entryID, readingID = parts[1], parts[2], parts[3], parts[4]
+	if !plans.IsValidSlug(planID) || !translationIDRe.MatchString(trID) || !plans.IsValidSlug(entryID) || !plans.IsValidSlug(readingID) {
+		return "", "", "", "", false
+	}
+	return planID, trID, entryID, readingID, true
+}
+
+func translationHasBook(tr upstream.Translation, book string) bool {
+	return slices.ContainsFunc(tr.AvailableBooks(), func(b string) bool {
+		return strings.EqualFold(b, book)
+	})
+}
+
+func writeNoticeDoc(w http.ResponseWriter, unitID, lang, title, msg string) {
+	writeJSONWithCT(w, http.StatusOK, "application/vnd.longmorse.doc+json",
+		usx.NoticeDocument(pluginID, unitID, lang, title, msg, msg))
+}
+
+func (s *Server) assembleAndWritePlanDoc(
+	w http.ResponseWriter,
+	r *http.Request,
+	unitID, trID, lang, book string,
+	entry plans.PlanEntry,
+	rd plans.PlanReading,
+	data []byte,
+	active []plans.IndexedRange,
+) {
 	refs := make([]usx.PassageRef, len(active))
 	indices := make([]int, len(active))
 	for i, ir := range active {
@@ -314,9 +343,7 @@ func (s *Server) handlePlanContent(w http.ResponseWriter, r *http.Request, unitI
 		return
 	}
 	if errors.Is(err, usx.ErrChapterNotFound) {
-		msg := fmt.Sprintf("Passage %s is unavailable in %s.", rd.Title, trID)
-		writeJSONWithCT(w, http.StatusOK, "application/vnd.longmorse.doc+json",
-			usx.NoticeDocument(pluginID, unitID, lang, rd.Title, msg, msg))
+		writeNoticeDoc(w, unitID, lang, rd.Title, fmt.Sprintf("Passage %s is unavailable in %s.", rd.Title, trID))
 		return
 	}
 	if err != nil {

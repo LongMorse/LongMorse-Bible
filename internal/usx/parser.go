@@ -148,6 +148,16 @@ func AssembleChapter(pluginID, unitID, language, title string, bookUSX []byte, r
 	return AssemblePassages(pluginID, unitID, language, title, map[string][]byte{ref.Book: bookUSX}, []PassageRef{ref}, opts...)
 }
 
+func appendUniqueWarnings(dst []string, seen map[string]bool, incoming []string) []string {
+	for _, w := range incoming {
+		if !seen[w] {
+			seen[w] = true
+			dst = append(dst, w)
+		}
+	}
+	return dst
+}
+
 // AssemblePassages assembles an ordered slice of PassageRef values into one LongMorseDocument.
 func AssemblePassages(pluginID, unitID, language, title string, books map[string][]byte, refs []PassageRef, opts ...AssembleOptions) (*Document, error) {
 	var opt AssembleOptions
@@ -173,12 +183,7 @@ func AssemblePassages(pluginID, unitID, language, title string, books map[string
 		if !found {
 			return nil, ErrChapterNotFound
 		}
-		for _, w := range chWarnings {
-			if !seenWarnings[w] {
-				seenWarnings[w] = true
-				warnings = append(warnings, w)
-			}
-		}
+		warnings = appendUniqueWarnings(warnings, seenWarnings, chWarnings)
 		blocks = append(blocks, chBlocks...)
 	}
 	if len(blocks) == 0 {

@@ -114,8 +114,8 @@ func TestLoadFromJSONAndValidation(t *testing.T) {
 	}
 
 	for name, raw := range map[string]string{
-		"syntax error":    `{broken`,
-		"unknown field":   `{"id":"a","title":"A","bogus":1,"sections":[]}`,
+		"syntax error":     `{broken`,
+		"unknown field":    `{"id":"a","title":"A","bogus":1,"sections":[]}`,
 		"trailing garbage": validJSON + ` {}`,
 	} {
 		if _, err := plans.LoadFromJSON([]byte(raw)); !errors.Is(err, plans.ErrInvalidPlan) {
@@ -150,7 +150,9 @@ func TestLoadFromJSONAndValidation(t *testing.T) {
 		{"empty entry title", mutate(func(p *plans.ReadingPlan) { p.Sections[0].Entries[0].Title = "" })},
 		{"no readings", mutate(func(p *plans.ReadingPlan) { p.Sections[0].Entries[0].Readings = nil })},
 		{"bad reading id", mutate(func(p *plans.ReadingPlan) { p.Sections[0].Entries[0].Readings[0].ID = "gen/1" })},
-		{"dup reading id", mutate(func(p *plans.ReadingPlan) { p.Sections[0].Entries[0].Readings[1].ID = p.Sections[0].Entries[0].Readings[0].ID })},
+		{"dup reading id", mutate(func(p *plans.ReadingPlan) {
+			p.Sections[0].Entries[0].Readings[1].ID = p.Sections[0].Entries[0].Readings[0].ID
+		})},
 		{"empty reading title", mutate(func(p *plans.ReadingPlan) { p.Sections[0].Entries[0].Readings[0].Title = "" })},
 		{"no ranges", mutate(func(p *plans.ReadingPlan) { p.Sections[0].Entries[0].Readings[0].Ranges = nil })},
 		{"bad book code", mutate(func(p *plans.ReadingPlan) { p.Sections[0].Entries[0].Readings[0].Ranges[0].Book = "GENESIS" })},
@@ -189,6 +191,19 @@ func TestRegistryFilteringAndIDs(t *testing.T) {
 		t.Fatalf("expected five-day-2027 in default registry, got %+v", def.Plans())
 	}
 
+	assertNilRegistryBehavior(t)
+
+	reg, err := plans.NewRegistry(samplePlan())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	got := assertRegistryLookupAndSearch(t, reg)
+	assertActiveRangesAndFiltering(t, reg, got)
+	assertIdentifierHelpers(t)
+}
+
+func assertNilRegistryBehavior(t *testing.T) {
+	t.Helper()
 	var nilReg *plans.Registry
 	if nilReg.Plans() != nil || nilReg.Search("x") != nil {
 		t.Fatalf("expected nil registry to return nil slices")
@@ -199,12 +214,10 @@ func TestRegistryFilteringAndIDs(t *testing.T) {
 	if _, _, _, ok := nilReg.LookupReading("a", "b", "c"); ok {
 		t.Fatalf("expected nil registry LookupReading to return false")
 	}
+}
 
-	reg, err := plans.NewRegistry(samplePlan())
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-
+func assertRegistryLookupAndSearch(t *testing.T, reg *plans.Registry) plans.ReadingPlan {
+	t.Helper()
 	list := reg.Plans()
 	if len(list) != 1 || list[0].ID != "sample-plan" {
 		t.Fatalf("Plans() = %+v", list)
@@ -224,11 +237,6 @@ func TestRegistryFilteringAndIDs(t *testing.T) {
 	if hits := reg.Search("nonexistent"); len(hits) != 0 {
 		t.Fatalf("Search(nonexistent) = %+v", hits)
 	}
-
-	_, entry, rd, ok := reg.LookupReading("sample-plan", "w01-d1", "first")
-	if !ok || entry.ID != "w01-d1" || rd.ID != "first" {
-		t.Fatalf("LookupReading hit failed: ok=%v entry=%+v rd=%+v", ok, entry, rd)
-	}
 	if _, _, _, ok := reg.LookupReading("sample-plan", "w01-d1", "missing"); ok {
 		t.Fatalf("expected missing reading")
 	}
@@ -237,6 +245,15 @@ func TestRegistryFilteringAndIDs(t *testing.T) {
 	}
 	if _, _, _, ok := reg.LookupReading("missing", "w01-d1", "first"); ok {
 		t.Fatalf("expected missing plan")
+	}
+	return got
+}
+
+func assertActiveRangesAndFiltering(t *testing.T, reg *plans.Registry, got plans.ReadingPlan) {
+	t.Helper()
+	_, entry, rd, ok := reg.LookupReading("sample-plan", "w01-d1", "first")
+	if !ok || entry.ID != "w01-d1" || rd.ID != "first" {
+		t.Fatalf("LookupReading hit failed: ok=%v entry=%+v rd=%+v", ok, entry, rd)
 	}
 
 	// ActiveRanges preserves original slice indices when optional range is omitted.
@@ -265,8 +282,10 @@ func TestRegistryFilteringAndIDs(t *testing.T) {
 	if len(untracked) != 2 || len(untracked[0].Entries[0].Readings) != 1 || untracked[0].Entries[0].Readings[0].ID != "chr-2" {
 		t.Fatalf("untracked filtered = %+v", untracked)
 	}
+}
 
-	// Identifier helpers.
+func assertIdentifierHelpers(t *testing.T) {
+	t.Helper()
 	if plans.CanonicalWorkID("rcl") != "reading-plan/rcl" {
 		t.Fatalf("CanonicalWorkID mismatch")
 	}

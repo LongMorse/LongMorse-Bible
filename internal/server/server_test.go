@@ -113,7 +113,14 @@ func assertStatusOK(t *testing.T, srv http.Handler, path string) *httptest.Respo
 
 func TestServerEndpointsPromotedOrderAndFiltering(t *testing.T) {
 	srv := newTestServer(t)
+	manifestBody := assertHealthAndManifest(t, srv)
+	assertBrowseSearchOutlineAndContent(t, srv)
+	assertHelpAndBuiltInPlans(t, srv, manifestBody)
+	assertKeySectionHeadings(t, srv, manifestBody)
+}
 
+func assertHealthAndManifest(t *testing.T, srv http.Handler) string {
+	t.Helper()
 	// Healthz + Manifest (including 304 on ETag).
 	assertStatusOK(t, srv, "/v1/healthz")
 
@@ -128,7 +135,11 @@ func TestServerEndpointsPromotedOrderAndFiltering(t *testing.T) {
 	if m304.Code != http.StatusNotModified {
 		t.Fatalf("manifest 304 = %d", m304.Code)
 	}
+	return mRec.Body.String()
+}
 
+func assertBrowseSearchOutlineAndContent(t *testing.T, srv http.Handler) {
+	t.Helper()
 	// Browse English: promoted order eng_webu before eng_bsb; eng_kjv in obsolete group; eng_prop excluded.
 	body := assertStatusOK(t, srv, "/v1/browse?node=lang:eng").Body.String()
 	webuIdx := strings.Index(body, `"id":"eng_webu"`)
@@ -164,7 +175,10 @@ func TestServerEndpointsPromotedOrderAndFiltering(t *testing.T) {
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("traversal browse = %d, want 400", badRec.Code)
 	}
+}
 
+func assertHelpAndBuiltInPlans(t *testing.T, srv http.Handler, manifestBody string) {
+	t.Helper()
 	// Help endpoint returns HelpDocument with Five Day and Vanderbilt RCL attributions.
 	hBody := assertStatusOK(t, srv, "/v1/help").Body.String()
 	if !strings.Contains(hBody, `"id":"copyright"`) ||
@@ -178,7 +192,6 @@ func TestServerEndpointsPromotedOrderAndFiltering(t *testing.T) {
 	if !strings.Contains(plansBody, `"id":"plan:five-day-2027"`) || !strings.Contains(plansBody, `"id":"plan:rcl"`) {
 		t.Fatalf("plans browse missing built-in plans: %s", plansBody)
 	}
-	manifestBody := assertStatusOK(t, srv, "/v1/manifest").Body.String()
 	if !strings.Contains(manifestBody, `"showDailyReadings"`) ||
 		!strings.Contains(manifestBody, `"otTrack"`) ||
 		!strings.Contains(manifestBody, `"includeOptionalVerses"`) {
@@ -194,7 +207,10 @@ func TestServerEndpointsPromotedOrderAndFiltering(t *testing.T) {
 		strings.Contains(rclOutline, `/first-sc"`) {
 		t.Fatalf("rcl outline unexpected: %s", rclOutline[:min(len(rclOutline), 500)])
 	}
+}
 
+func assertKeySectionHeadings(t *testing.T, srv http.Handler, manifestBody string) {
+	t.Helper()
 	// keySectionHeadings defaults to visual-only and switches to keyed strictly on "true".
 	if !strings.Contains(manifestBody, `"keySectionHeadings"`) || !strings.Contains(manifestBody, `"visibleWhen"`) {
 		t.Fatalf("manifest missing keySectionHeadings/visibleWhen: %s", manifestBody)
