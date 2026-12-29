@@ -4,6 +4,7 @@
 package canon
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -197,6 +198,27 @@ func BookName(code, lang string) string {
 		return name
 	}
 	return strings.ToUpper(code)
+}
+
+var singularChapterNames = map[string]map[string]string{
+	"en": {"psa": "Psalm"},
+	"es": {"psa": "Salmo"},
+}
+
+// ChapterTitle returns a localized display/announcement title for a single chapter,
+// using singular form for Psalms ("Psalm 3" / "Salmo 3") while keeping BookName plural.
+func ChapterTitle(code string, chapter int, lang string) string {
+	code = strings.ToLower(strings.TrimSpace(code))
+	baseLang, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(lang)), "-")
+	if names, ok := singularChapterNames[baseLang]; ok {
+		if name, ok := names[code]; ok {
+			return fmt.Sprintf("%s %d", name, chapter)
+		}
+	}
+	if name, ok := singularChapterNames["en"][code]; ok && baseLang != "es" {
+		return fmt.Sprintf("%s %d", name, chapter)
+	}
+	return fmt.Sprintf("%s %d", BookName(code, lang), chapter)
 }
 
 var standardChapters = map[string]int{

@@ -539,7 +539,7 @@ func (s *Server) buildBookOutlineNode(trID, book, uiLang string) (map[string]any
 		children = append(children, map[string]any{
 			"nodeId":           unitID,
 			"kind":             "unit",
-			"title":            fmt.Sprintf("%s %d", bookTitle, ch),
+			"title":            canon.ChapterTitle(book, ch, uiLang),
 			"unitId":           unitID,
 			"pluginRef":        unitID,
 			"canonicalUnitKey": fmt.Sprintf("%s/%d", book, ch),
@@ -596,7 +596,7 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uiLang := requestLang(r)
-	docTitle := fmt.Sprintf("%s %d", canon.BookName(book, uiLang), chNum)
+	docTitle := canon.ChapterTitle(book, chNum, uiLang)
 	keySectionHeadings := r.URL.Query().Get(pluginID+".keySectionHeadings") == "true"
 	doc, err := usx.AssembleChapter(pluginID, unitID, iso3To2(langPrefix(trID)), docTitle, data, usx.PassageRef{
 		Book:    book,

@@ -44,4 +44,16 @@ func TestOrderBooksAcrossCanons(t *testing.T) {
 	if got := canon.BookName("jhn", "en"); got != "John" {
 		t.Fatalf("BookName(jhn, en) = %q, want John", got)
 	}
+	if got := canon.BookName("psa", "en"); got != "Psalms" {
+		t.Fatalf("BookName(psa, en) = %q, want Psalms", got)
+	}
+	if got := canon.ChapterTitle("psa", 3, "en"); got != "Psalm 3" {
+		t.Fatalf("ChapterTitle(psa, 3, en) = %q, want Psalm 3", got)
+	}
+	if got := canon.ChapterTitle("psa", 3, "es"); got != "Salmo 3" {
+		t.Fatalf("ChapterTitle(psa, 3, es) = %q, want Salmo 3", got)
+	}
+	if got := canon.ChapterTitle("jhn", 1, "en"); got != "John 1" {
+		t.Fatalf("ChapterTitle(jhn, 1, en) = %q, want John 1", got)
+	}
 }
