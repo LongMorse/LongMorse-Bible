@@ -1,6 +1,6 @@
 # Starter Podman Compose stack wiring `longmorse-core` with `longmorse-bible`.
-# `longmorse-bible` attaches `default` (for outbound HTTPS access to fetch.bible) alongside
-# `longmorse_internal` and mounts `./cache/bible` for persistent manifest and USX disk caching.
+# `longmorse-bible` attaches `default` (for outbound HTTPS access to bible.helloao.org and fetch.bible) alongside
+# `longmorse_internal` and mounts `./cache/bible` for persistent metadata and content disk caching.
 #
 # Standalone test usage (from an external runtime directory, e.g. ../longmorse-bible-deploy):
 #   mkdir -p data config cache/bible
@@ -52,7 +52,8 @@ services:
       LONGMORSE_BIBLE_LISTEN_ADDR: ":8084"
       LONGMORSE_BIBLE_CACHE_DIR: "/cache"
       LONGMORSE_BIBLE_CACHE_MAX_MB: "256"
-      LONGMORSE_BIBLE_UPSTREAM_URL: "https://v1.fetch.bible"
+      LONGMORSE_BIBLE_HELLOAO_URL: "https://bible.helloao.org"
+      LONGMORSE_BIBLE_FETCHBIBLE_URL: "https://v1.fetch.bible"
     networks:
       - default
       - longmorse_internal
