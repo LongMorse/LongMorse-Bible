@@ -29,8 +29,7 @@ const (
 )
 
 var (
-	translationIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	bookCodeRe      = regexp.MustCompile(`^[a-z0-9]{3}$`)
+	bookCodeRe = regexp.MustCompile(`^[a-z0-9]{3}$`)
 )
 
 // Server serves /v1/* plugin endpoints.
@@ -380,7 +379,7 @@ func (s *Server) handleOutline(w http.ResponseWriter, r *http.Request) {
 		s.handlePlanOutline(w, r, workRef)
 		return
 	}
-	if !translationIDRe.MatchString(workRef) {
+	if !upstream.TranslationIDRe.MatchString(workRef) {
 		writeError(w, http.StatusNotFound, "not_found", "translation not found")
 		return
 	}
@@ -570,7 +569,7 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trID, book, chStr := parts[0], strings.ToLower(parts[1]), parts[2]
-	if !translationIDRe.MatchString(trID) || !bookCodeRe.MatchString(book) {
+	if !upstream.TranslationIDRe.MatchString(trID) || !bookCodeRe.MatchString(book) {
 		writeError(w, http.StatusBadRequest, "invalid_unit_id", "invalid translation or book code")
 		return
 	}
@@ -602,7 +601,7 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
 		Book:    book,
 		Chapter: chNum,
 	}, usx.AssembleOptions{KeySectionHeadings: keySectionHeadings})
-	if errors.Is(err, usx.ErrMalformedXML) {
+	if errors.Is(err, usx.ErrMalformedXML) || errors.Is(err, upstream.ErrMalformedContent) {
 		s.upstream.EvictBook(trID, book)
 		writeError(w, http.StatusBadGateway, "upstream_invalid_xml", "upstream USX document could not be parsed")
 		return
@@ -895,7 +894,7 @@ func writeUpstreamErr(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "not_found", "requested resource not found")
 		return
 	}
-	if errors.Is(err, usx.ErrMalformedXML) {
+	if errors.Is(err, usx.ErrMalformedXML) || errors.Is(err, upstream.ErrMalformedContent) {
 		log.Printf("upstream malformed XML: %v", err)
 		writeError(w, http.StatusBadGateway, "upstream_invalid_xml", "upstream USX document could not be parsed")
 		return

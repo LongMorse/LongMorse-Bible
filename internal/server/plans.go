@@ -133,7 +133,7 @@ func (s *Server) handlePlanOutline(w http.ResponseWriter, r *http.Request, workR
 		return
 	}
 	planID, trID := parts[1], parts[2]
-	if !plans.IsValidSlug(planID) || !translationIDRe.MatchString(trID) {
+	if !plans.IsValidSlug(planID) || !upstream.TranslationIDRe.MatchString(trID) {
 		writeError(w, http.StatusBadRequest, "invalid_work_ref", "invalid reading plan or translation identifier")
 		return
 	}
@@ -285,7 +285,7 @@ func parsePlanUnitID(unitID string) (planID, trID, entryID, readingID string, ok
 		return "", "", "", "", false
 	}
 	planID, trID, entryID, readingID = parts[1], parts[2], parts[3], parts[4]
-	if !plans.IsValidSlug(planID) || !translationIDRe.MatchString(trID) || !plans.IsValidSlug(entryID) || !plans.IsValidSlug(readingID) {
+	if !plans.IsValidSlug(planID) || !upstream.TranslationIDRe.MatchString(trID) || !plans.IsValidSlug(entryID) || !plans.IsValidSlug(readingID) {
 		return "", "", "", "", false
 	}
 	return planID, trID, entryID, readingID, true
