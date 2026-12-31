@@ -502,7 +502,7 @@ func paraKind(style string) string {
 		return "superscription"
 	case "q", "q1", "q2", "q3", "qm", "qm1", "qm2", "qr":
 		return "poetry"
-	case "p", "m", "pi", "pi1", "pi2", "pc", "nb", "li", "li1", "li2":
+	case "p", "m", "lf", "pi", "pi1", "pi2", "pc", "nb", "li", "li1", "li2":
 		return "prose"
 	default:
 		return "skip"
