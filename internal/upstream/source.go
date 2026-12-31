@@ -100,6 +100,39 @@ type CatalogTranslation struct {
 	Books []string
 }
 
+// DisplayName returns the preferred display name for uiLang.
+func (t CatalogTranslation) DisplayName(uiLang string) string {
+	if uiLang != "en" && strings.TrimSpace(t.Name.Local) != "" {
+		return strings.TrimSpace(t.Name.Local)
+	}
+	if strings.TrimSpace(t.Name.English) != "" {
+		return strings.TrimSpace(t.Name.English)
+	}
+	return strings.TrimSpace(t.Name.Local)
+}
+
+// Abbrev returns the preferred abbreviation for uiLang.
+func (t CatalogTranslation) Abbrev(uiLang string) string {
+	if uiLang != "en" && strings.TrimSpace(t.Name.LocalAbbrev) != "" {
+		return strings.TrimSpace(t.Name.LocalAbbrev)
+	}
+	if strings.TrimSpace(t.Name.EnglishAbbrev) != "" {
+		return strings.TrimSpace(t.Name.EnglishAbbrev)
+	}
+	return strings.TrimSpace(t.Name.LocalAbbrev)
+}
+
+// LicenseIDs returns non-empty license ID strings declared for this translation.
+func (t CatalogTranslation) LicenseIDs() []string {
+	out := make([]string, 0, len(t.Copyright.Licenses))
+	for _, l := range t.Copyright.Licenses {
+		if l.License != "" {
+			out = append(out, l.License)
+		}
+	}
+	return out
+}
+
 // BookInfo describes one book available in a translation.
 // ChapterCount is 0 when the source manifest does not include chapter counts.
 type BookInfo struct {

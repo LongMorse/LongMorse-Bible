@@ -98,7 +98,7 @@ func newTestServer(t *testing.T) *server.Server {
 	if err != nil {
 		t.Fatalf("LoadPromoted: %v", err)
 	}
-	return server.New(upstream.NewClient(upSrv.URL, bookCache), promoted)
+	return server.New(upstream.NewRegistry(upstream.NewClient(upSrv.URL, bookCache)), promoted)
 }
 
 func assertStatusOK(t *testing.T, srv http.Handler, path string) *httptest.ResponseRecorder {

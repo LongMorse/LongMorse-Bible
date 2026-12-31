@@ -164,7 +164,7 @@ func newPlanTestServer(t *testing.T, bookFetchCount *atomic.Int32, matStatus int
 	if err != nil {
 		t.Fatalf("LoadPromoted: %v", err)
 	}
-	return server.NewWithPlans(upstream.NewClient(upSrv.URL, bookCache), promoted, testPlanRegistry(t))
+	return server.NewWithPlans(upstream.NewRegistry(upstream.NewClient(upSrv.URL, bookCache)), promoted, testPlanRegistry(t))
 }
 
 func assertStatusCodes(t *testing.T, srv http.Handler, cases map[string]int) {

@@ -3,7 +3,6 @@ package server
 import (
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,7 +12,7 @@ import (
 	"github.com/LongMorse/LongMorse-Bible/internal/usx"
 )
 
-func (s *Server) handleBrowsePlans(w http.ResponseWriter, m *upstream.Manifest, node, uiLang string) bool {
+func (s *Server) handleBrowsePlans(w http.ResponseWriter, cat catalogView, node, uiLang string) bool {
 	if node == "plans" {
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": s.buildPlanListNodes()})
 		return true
@@ -33,17 +32,17 @@ func (s *Server) handleBrowsePlans(w http.ResponseWriter, m *upstream.Manifest, 
 		return true
 	}
 	if !hasSub {
-		writeJSON(w, http.StatusOK, map[string]any{"nodes": s.buildPlanLanguageNodes(m, plan, uiLang)})
+		writeJSON(w, http.StatusOK, map[string]any{"nodes": s.buildPlanLanguageNodes(cat, plan, uiLang)})
 		return true
 	}
 	if strings.HasPrefix(sub, "lang:") {
 		langCode := strings.TrimPrefix(sub, "lang:")
-		writeJSON(w, http.StatusOK, map[string]any{"nodes": s.buildPlanTranslationNodes(m, plan, langCode, uiLang, false)})
+		writeJSON(w, http.StatusOK, map[string]any{"nodes": s.buildPlanTranslationNodes(cat, plan, langCode, uiLang, false)})
 		return true
 	}
 	if strings.HasPrefix(sub, "obsolete:") {
 		langCode := strings.TrimPrefix(sub, "obsolete:")
-		writeJSON(w, http.StatusOK, map[string]any{"nodes": s.buildPlanTranslationNodes(m, plan, langCode, uiLang, true)})
+		writeJSON(w, http.StatusOK, map[string]any{"nodes": s.buildPlanTranslationNodes(cat, plan, langCode, uiLang, true)})
 		return true
 	}
 	writeError(w, http.StatusNotFound, "not_found", "reading plan browse node not found")
@@ -70,14 +69,14 @@ func planGroupBrowseNode(p plans.ReadingPlan) map[string]any {
 	}
 }
 
-func (s *Server) buildPlanLanguageNodes(m *upstream.Manifest, plan plans.ReadingPlan, uiLang string) []map[string]any {
-	langOrder := s.sortedLanguages(m, uiLang)
+func (s *Server) buildPlanLanguageNodes(cat catalogView, plan plans.ReadingPlan, uiLang string) []map[string]any {
+	langOrder := s.sortedLanguages(cat, uiLang)
 	nodes := make([]map[string]any, 0, len(langOrder))
 	for _, langCode := range langOrder {
-		if len(s.orderedTranslations(m, langCode, false)) == 0 {
+		if len(s.orderedTranslations(cat, langCode, false)) == 0 {
 			continue
 		}
-		label := langLabel(m, langCode, uiLang)
+		label := langLabel(cat, langCode, uiLang)
 		nodes = append(nodes, map[string]any{
 			"id":           "plan:" + plan.ID + "/lang:" + langCode,
 			"kind":         "group",
@@ -90,11 +89,11 @@ func (s *Server) buildPlanLanguageNodes(m *upstream.Manifest, plan plans.Reading
 	return nodes
 }
 
-func (s *Server) buildPlanTranslationNodes(m *upstream.Manifest, plan plans.ReadingPlan, langCode, uiLang string, includeObsolete bool) []map[string]any {
-	ids := s.orderedTranslations(m, langCode, includeObsolete)
+func (s *Server) buildPlanTranslationNodes(cat catalogView, plan plans.ReadingPlan, langCode, uiLang string, includeObsolete bool) []map[string]any {
+	ids := s.orderedTranslations(cat, langCode, includeObsolete)
 	nodes := make([]map[string]any, 0, len(ids)+1)
 	for _, trID := range ids {
-		tr := m.Translations[trID]
+		tr := cat.entries[trID].Meta
 		workRef := plans.WorkRef(plan.ID, trID)
 		displayTitle := fmt.Sprintf("%s (%s)", plan.Title, tr.DisplayName(uiLang))
 		nodes = append(nodes, map[string]any{
@@ -112,7 +111,7 @@ func (s *Server) buildPlanTranslationNodes(m *upstream.Manifest, plan plans.Read
 			"language":        iso3To2(langCode),
 		})
 	}
-	if !includeObsolete && len(s.orderedTranslations(m, langCode, true)) > 0 {
+	if !includeObsolete && len(s.orderedTranslations(cat, langCode, true)) > 0 {
 		title := getUIStrings(uiLang).obsoleteGroupTitle
 		nodes = append(nodes, map[string]any{
 			"id":           "plan:" + plan.ID + "/obsolete:" + langCode,
@@ -142,20 +141,24 @@ func (s *Server) handlePlanOutline(w http.ResponseWriter, r *http.Request, workR
 		writeError(w, http.StatusNotFound, "not_found", "reading plan not found")
 		return
 	}
-	m, err := s.upstream.GetManifest(r.Context())
+	entry, ok, err := s.upstream.LookupTranslation(r.Context(), trID)
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
 	}
-	tr, ok := m.Translations[trID]
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "translation not found")
 		return
 	}
+	bookInfos, err := s.upstream.Books(r.Context(), trID)
+	if err != nil {
+		writeUpstreamErr(w, err)
+		return
+	}
 
-	available := make(map[string]bool)
-	for _, b := range tr.AvailableBooks() {
-		available[strings.ToLower(b)] = true
+	available := make(map[string]bool, len(bookInfos))
+	for _, b := range bookInfos {
+		available[strings.ToLower(b.Code)] = true
 	}
 
 	showDaily := r.URL.Query().Get(pluginID+".showDailyReadings") != "false"
@@ -163,16 +166,16 @@ func (s *Server) handlePlanOutline(w http.ResponseWriter, r *http.Request, workR
 	sections := plan.FilteredSections(showDaily, track)
 
 	uiLang := requestLang(r)
-	displayTitle := fmt.Sprintf("%s (%s)", plan.Title, tr.DisplayName(uiLang))
+	displayTitle := fmt.Sprintf("%s (%s)", plan.Title, entry.Meta.DisplayName(uiLang))
 	nodes := buildPlanOutlineNodes(planID, trID, sections, available)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"workId":          workRef,
 		"workTitle":       displayTitle,
 		"canonicalWorkId": plans.CanonicalWorkID(planID),
-		"editionLabel":    tr.DisplayName(uiLang),
+		"editionLabel":    entry.Meta.DisplayName(uiLang),
 		"topBarNavDepth":  3,
-		"language":        iso3To2(langPrefix(trID)),
+		"language":        iso3To2(entry.Meta.Language),
 		"nodes":           nodes,
 	})
 }
@@ -243,19 +246,23 @@ func (s *Server) handlePlanContent(w http.ResponseWriter, r *http.Request, unitI
 		writeError(w, http.StatusNotFound, "not_found", "reading not found")
 		return
 	}
-	m, err := s.upstream.GetManifest(r.Context())
+	trEntry, ok, err := s.upstream.LookupTranslation(r.Context(), trID)
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
 	}
-	tr, ok := m.Translations[trID]
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "translation not found")
 		return
 	}
-	lang := iso3To2(langPrefix(trID))
+	lang := iso3To2(trEntry.Meta.Language)
 	book := rd.Book()
-	if !translationHasBook(tr, book) {
+	bookInfos, err := s.upstream.Books(r.Context(), trID)
+	if err != nil {
+		writeUpstreamErr(w, err)
+		return
+	}
+	if !bookInfosHasBook(bookInfos, book) {
 		writeNoticeDoc(w, unitID, lang, rd.Title, fmt.Sprintf("Book %s is not available in %s.", strings.ToUpper(book), trID))
 		return
 	}
@@ -267,16 +274,7 @@ func (s *Server) handlePlanContent(w http.ResponseWriter, r *http.Request, unitI
 		return
 	}
 
-	data, err := s.upstream.GetBookUSX(trID, book)
-	if err != nil {
-		if errors.Is(err, upstream.ErrNotFound) {
-			writeNoticeDoc(w, unitID, lang, rd.Title, fmt.Sprintf("Book %s was not found in %s.", strings.ToUpper(book), trID))
-			return
-		}
-		writeUpstreamErr(w, err)
-		return
-	}
-	s.assembleAndWritePlanDoc(w, r, unitID, trID, lang, book, entry, rd, data, active)
+	s.assembleAndWritePlanDoc(w, r, unitID, trID, lang, entry, rd, active)
 }
 
 func parsePlanUnitID(unitID string) (planID, trID, entryID, readingID string, ok bool) {
@@ -291,9 +289,9 @@ func parsePlanUnitID(unitID string) (planID, trID, entryID, readingID string, ok
 	return planID, trID, entryID, readingID, true
 }
 
-func translationHasBook(tr upstream.Translation, book string) bool {
-	return slices.ContainsFunc(tr.AvailableBooks(), func(b string) bool {
-		return strings.EqualFold(b, book)
+func bookInfosHasBook(infos []upstream.BookInfo, book string) bool {
+	return slices.ContainsFunc(infos, func(b upstream.BookInfo) bool {
+		return strings.EqualFold(b.Code, book)
 	})
 }
 
@@ -305,10 +303,9 @@ func writeNoticeDoc(w http.ResponseWriter, unitID, lang, title, msg string) {
 func (s *Server) assembleAndWritePlanDoc(
 	w http.ResponseWriter,
 	r *http.Request,
-	unitID, trID, lang, book string,
+	unitID, trID, lang string,
 	entry plans.PlanEntry,
 	rd plans.PlanReading,
-	data []byte,
 	active []plans.IndexedRange,
 ) {
 	refs := make([]usx.PassageRef, len(active))
@@ -324,31 +321,28 @@ func (s *Server) assembleAndWritePlanDoc(
 	}
 
 	keySectionHeadings := r.URL.Query().Get(pluginID+".keySectionHeadings") == "true"
-	doc, err := usx.AssemblePassages(
-		pluginID,
-		unitID,
-		lang,
-		rd.Title,
-		map[string][]byte{book: data},
-		refs,
-		usx.AssembleOptions{
+	doc, err := s.upstream.AssemblePassages(r.Context(), trID, upstream.PassagesRequest{
+		PluginID: pluginID,
+		UnitID:   unitID,
+		Language: lang,
+		Title:    rd.Title,
+		Refs:     refs,
+		Options: usx.AssembleOptions{
 			KeySectionHeadings: keySectionHeadings,
 			BlockIDPrefix:      entry.ID + "-" + rd.ID,
 			RangeIndices:       indices,
 		},
-	)
-	if errors.Is(err, usx.ErrMalformedXML) {
-		s.upstream.EvictBook(trID, book)
-		writeError(w, http.StatusBadGateway, "upstream_invalid_xml", "upstream USX document could not be parsed")
-		return
-	}
+	})
 	if errors.Is(err, usx.ErrChapterNotFound) {
 		writeNoticeDoc(w, unitID, lang, rd.Title, fmt.Sprintf("Passage %s is unavailable in %s.", rd.Title, trID))
 		return
 	}
+	if errors.Is(err, upstream.ErrNotFound) {
+		writeNoticeDoc(w, unitID, lang, rd.Title, fmt.Sprintf("Book %s was not found in %s.", strings.ToUpper(rd.Book()), trID))
+		return
+	}
 	if err != nil {
-		log.Printf("plan content assemble failed for %s: %v", unitID, err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to assemble reading")
+		writeUpstreamErr(w, err)
 		return
 	}
 	writeJSONWithCT(w, http.StatusOK, "application/vnd.longmorse.doc+json", doc)

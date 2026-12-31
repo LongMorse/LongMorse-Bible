@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -20,19 +21,34 @@ func main() {
 	cfg := config.DefaultConfig()
 	listenAddr := flag.String("listen", cfg.ListenAddr, "HTTP listen address")
 	cacheDir := flag.String("cache-dir", cfg.CacheDir, "Disk cache directory")
-	upstreamURL := flag.String("upstream", cfg.UpstreamBaseURL, "Upstream fetch.bible base URL")
 	flag.Parse()
 
+	if err := cfg.Validate(); err != nil {
+		log.Fatalf("invalid configuration: %v", err)
+	}
 	promoted, err := config.LoadPromoted()
 	if err != nil {
 		log.Fatalf("load promoted translations: %v", err)
 	}
-	bookCache, err := cache.NewDiskLRU(*cacheDir, cfg.CacheMaxBytes, cfg.CacheMaxEntries)
+	contentCache, err := cache.NewDiskLRU(filepath.Join(*cacheDir, "content"), cfg.CacheMaxBytes, cfg.CacheMaxEntries)
 	if err != nil {
-		log.Fatalf("init disk cache: %v", err)
+		log.Fatalf("init content disk cache: %v", err)
 	}
-	up := upstream.NewClient(*upstreamURL, bookCache)
-	handler := server.New(up, promoted)
+	metaCache, err := cache.NewDiskLRU(filepath.Join(*cacheDir, "metadata"), cfg.MetadataCacheMaxBytes, cfg.MetadataCacheMaxEntries)
+	if err != nil {
+		log.Fatalf("init metadata disk cache: %v", err)
+	}
+	var sources []upstream.Source
+	if cfg.HelloAOBaseURL != "" {
+		sources = append(sources, upstream.NewHelloAOClient(cfg.HelloAOBaseURL, contentCache, metaCache))
+	}
+	if cfg.FetchBibleBaseURL != "" {
+		fb := upstream.NewClient(cfg.FetchBibleBaseURL, contentCache)
+		fb.SetMetaCache(metaCache)
+		sources = append(sources, fb)
+	}
+	reg := upstream.NewRegistry(sources...)
+	handler := server.New(reg, promoted)
 
 	srv := &http.Server{
 		Addr:              *listenAddr,

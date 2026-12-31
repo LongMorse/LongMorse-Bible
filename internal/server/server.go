@@ -34,7 +34,7 @@ var (
 
 // Server serves /v1/* plugin endpoints.
 type Server struct {
-	upstream *upstream.Client
+	upstream *upstream.Registry
 	promoted map[string][]string
 	plans    *plans.Registry
 	mux      *http.ServeMux
@@ -42,7 +42,7 @@ type Server struct {
 
 // New constructs a Server wired to up and promoted ordering data using the
 // default built-in reading-plan registry.
-func New(up *upstream.Client, promoted map[string][]string) *Server {
+func New(up *upstream.Registry, promoted map[string][]string) *Server {
 	reg, err := plans.LoadDefault()
 	if err != nil {
 		log.Printf("failed to load default reading plans: %v", err)
@@ -52,7 +52,7 @@ func New(up *upstream.Client, promoted map[string][]string) *Server {
 }
 
 // NewWithPlans constructs a Server wired to an explicit reading-plan registry.
-func NewWithPlans(up *upstream.Client, promoted map[string][]string, reg *plans.Registry) *Server {
+func NewWithPlans(up *upstream.Registry, promoted map[string][]string, reg *plans.Registry) *Server {
 	if reg == nil {
 		reg = &plans.Registry{}
 	}
@@ -201,8 +201,25 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	writeJSONWithETag(w, r, "application/json; charset=utf-8", manifest)
 }
 
+type catalogView struct {
+	entries map[string]upstream.RegistryEntry
+	langs   map[string]upstream.Language
+}
+
+func (s *Server) loadCatalogView(r *http.Request) (catalogView, error) {
+	entries, err := s.upstream.ListTranslations(r.Context())
+	if err != nil {
+		return catalogView{}, err
+	}
+	langs, _, err := s.upstream.Languages(r.Context())
+	if err != nil {
+		return catalogView{}, err
+	}
+	return catalogView{entries: entries, langs: langs}, nil
+}
+
 func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
-	m, err := s.upstream.GetManifest(r.Context())
+	cat, err := s.loadCatalogView(r)
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
@@ -240,56 +257,65 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Root browse (no plans registered): list languages directly.
-		nodes := s.buildLanguageNodes(m, uiLang)
+		nodes := s.buildLanguageNodes(cat, uiLang)
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
 		return
 	}
 	if node == "translations" {
-		nodes := s.buildLanguageNodes(m, uiLang)
+		nodes := s.buildLanguageNodes(cat, uiLang)
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
 		return
 	}
-	if s.handleBrowsePlans(w, m, node, uiLang) {
+	if s.handleBrowsePlans(w, cat, node, uiLang) {
 		return
 	}
 	if strings.HasPrefix(node, "lang:") {
 		langCode := strings.TrimPrefix(node, "lang:")
-		nodes := s.buildTranslationNodes(m, langCode, uiLang, false)
+		nodes := s.buildTranslationNodes(cat, langCode, uiLang, false)
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
 		return
 	}
 	if strings.HasPrefix(node, "obsolete:") {
 		langCode := strings.TrimPrefix(node, "obsolete:")
-		nodes := s.buildTranslationNodes(m, langCode, uiLang, true)
+		nodes := s.buildTranslationNodes(cat, langCode, uiLang, true)
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
 		return
 	}
-	if s.handleBrowseTranslationOrBook(w, m, node, r, uiLang) {
+	if s.handleBrowseTranslationOrBook(w, cat, node, r, uiLang) {
 		return
 	}
 	writeError(w, http.StatusNotFound, "not_found", "browse node not found")
 }
 
-func (s *Server) handleBrowseTranslationOrBook(w http.ResponseWriter, m *upstream.Manifest, node string, r *http.Request, uiLang string) bool {
-	if tr, ok := m.Translations[node]; ok {
-		s.writeBrowseBooks(w, node, tr, r, uiLang)
+func (s *Server) handleBrowseTranslationOrBook(w http.ResponseWriter, cat catalogView, node string, r *http.Request, uiLang string) bool {
+	if entry, ok := cat.entries[node]; ok {
+		s.writeBrowseBooks(w, r, node, entry.Meta, uiLang)
 		return true
 	}
 	trID, book, ok := strings.Cut(node, "/")
 	if !ok || !bookCodeRe.MatchString(book) {
 		return false
 	}
-	tr, exists := m.Translations[trID]
+	entry, exists := cat.entries[trID]
 	if !exists {
 		return false
 	}
-	s.writeBrowseChapters(w, trID, book, tr, uiLang)
+	s.writeBrowseChapters(w, r, trID, book, entry.Meta, uiLang)
 	return true
 }
 
-func (s *Server) writeBrowseBooks(w http.ResponseWriter, trID string, tr upstream.Translation, r *http.Request, uiLang string) {
+func (s *Server) writeBrowseBooks(w http.ResponseWriter, r *http.Request, trID string, tr upstream.CatalogTranslation, uiLang string) {
+	bookInfos, err := s.upstream.Books(r.Context(), trID)
+	if err != nil {
+		writeUpstreamErr(w, err)
+		return
+	}
+	codes := make([]string, 0, len(bookInfos))
+	for _, b := range bookInfos {
+		codes = append(codes, b.Code)
+	}
 	canonID := canon.Normalize(r.URL.Query().Get("bible.canon"))
-	ord := canon.OrderBooks(canonID, tr.AvailableBooks())
+	ord := canon.OrderBooks(canonID, codes)
 	books := append(ord.Ordered, ord.Additional...)
 	nodes := make([]map[string]any, 0, len(books))
 	for _, book := range books {
@@ -308,12 +334,13 @@ func (s *Server) writeBrowseBooks(w http.ResponseWriter, trID string, tr upstrea
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
 }
 
-func (s *Server) writeBrowseChapters(w http.ResponseWriter, trID, book string, tr upstream.Translation, uiLang string) {
-	bookNode, err := s.buildBookOutlineNode(trID, book, uiLang)
+func (s *Server) writeBrowseChapters(w http.ResponseWriter, r *http.Request, trID, book string, tr upstream.CatalogTranslation, uiLang string) {
+	bookInfos, err := s.upstream.Books(r.Context(), trID)
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
 	}
+	bookNode := buildBookOutlineNode(trID, book, chapterCountMap(bookInfos), uiLang)
 	children, _ := bookNode["children"].([]map[string]any)
 	nodes := make([]map[string]any, 0, len(children))
 	for _, ch := range children {
@@ -333,7 +360,7 @@ func (s *Server) writeBrowseChapters(w http.ResponseWriter, trID, book string, t
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
-	m, err := s.upstream.GetManifest(r.Context())
+	cat, err := s.loadCatalogView(r)
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
@@ -350,11 +377,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	for _, p := range s.plans.Search(q) {
 		nodes = append(nodes, planGroupBrowseNode(p))
 	}
-	langOrder := s.sortedLanguages(m, uiLang)
+	langOrder := s.sortedLanguages(cat, uiLang)
 	for _, langCode := range langOrder {
-		ids := s.orderedTranslations(m, langCode, false)
+		ids := s.orderedTranslations(cat, langCode, false)
 		for _, id := range ids {
-			tr := m.Translations[id]
+			tr := cat.entries[id].Meta
 			hay := strings.ToLower(strings.Join([]string{
 				id, langCode, tr.Name.English, tr.Name.EnglishAbbrev, tr.Name.Local, tr.Name.LocalAbbrev,
 			}, " "))
@@ -383,34 +410,35 @@ func (s *Server) handleOutline(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "translation not found")
 		return
 	}
-	m, err := s.upstream.GetManifest(r.Context())
+	entry, ok, err := s.upstream.LookupTranslation(r.Context(), workRef)
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
 	}
-	tr, ok := m.Translations[workRef]
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "translation not found")
 		return
 	}
+	bookInfos, err := s.upstream.Books(r.Context(), workRef)
+	if err != nil {
+		writeUpstreamErr(w, err)
+		return
+	}
+	codes := make([]string, 0, len(bookInfos))
+	for _, b := range bookInfos {
+		codes = append(codes, b.Code)
+	}
+	counts := chapterCountMap(bookInfos)
 	uiLang := requestLang(r)
 	canonID := canon.Normalize(r.URL.Query().Get("bible.canon"))
-	ord := canon.OrderBooks(canonID, tr.AvailableBooks())
+	ord := canon.OrderBooks(canonID, codes)
 	if len(ord.Ordered) == 0 && len(ord.Additional) == 0 {
 		writeError(w, http.StatusNotFound, "not_found", "translation has no books in selected canon")
 		return
 	}
 
-	nodes, err := s.buildBookOutlineNodes(workRef, ord.Ordered, uiLang)
-	if err != nil {
-		writeUpstreamErr(w, err)
-		return
-	}
-	extra, err := s.buildBookOutlineNodes(workRef, ord.Additional, uiLang)
-	if err != nil {
-		writeUpstreamErr(w, err)
-		return
-	}
+	nodes := buildBookOutlineNodes(workRef, ord.Ordered, counts, uiLang)
+	extra := buildBookOutlineNodes(workRef, ord.Additional, counts, uiLang)
 	if len(extra) > 0 {
 		title := getUIStrings(uiLang).additionalBooks
 		nodes = append(nodes, map[string]any{
@@ -423,10 +451,10 @@ func (s *Server) handleOutline(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"workId":          workRef,
-		"workTitle":       tr.DisplayName(uiLang),
-		"language":        iso3To2(langPrefix(workRef)),
+		"workTitle":       entry.Meta.DisplayName(uiLang),
+		"language":        iso3To2(entry.Meta.Language),
 		"canonicalWorkId": canonicalWorkID,
-		"editionLabel":    tr.Abbrev(uiLang),
+		"editionLabel":    entry.Meta.Abbrev(uiLang),
 		"topBarNavDepth":  2,
 		"nodes":           nodes,
 	})
@@ -441,6 +469,7 @@ type uiStrings struct {
 	helpUsageBody      string
 	helpCopyrightTitle string
 	helpCopyrightPre   string
+	helpCopyrightAnd   string
 	helpCopyrightPost  string
 	helpFiveDayPre     string
 	helpFiveDayPost    string
@@ -460,7 +489,8 @@ var uiMessages = map[string]uiStrings{
 		helpUsageBody:      "Browse openly licensed translations by language and select a canonical book ordering in Settings → Source. Section headings are displayed visually only by default; enable \"Key section headings in Morse\" to key them. Toggling it updates the active chapter immediately when online and applies to other cached chapters on next fetch (offline toggles keep cached chapters). For the Revised Common Lectionary, \"Include optional verses\" applies per thread (updates the active reading immediately online and keeps cached readings offline).",
 		helpCopyrightTitle: "Copyright & Attribution",
 		helpCopyrightPre:   "Scripture texts are served via ",
-		helpCopyrightPost:  " under open or Creative Commons licenses (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd). See each translation's detail line in Sources for its specific attribution.",
+		helpCopyrightAnd:   " and ",
+		helpCopyrightPost:  " under open or Creative Commons licenses (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd) as well as equivalent licenses whose restrictions are limited to attribution, non-commercial use, no derivatives, or share-alike (including GNU FDL 1.3 and similar terms). See each translation's detail line in Sources for its specific attribution.",
 		helpFiveDayPre:     "The 2027 Five Day Bible Reading Schedule is provided courtesy of Lower Light Publications / ",
 		helpFiveDayPost:    ".",
 		helpRCLPre:         "Revised Common Lectionary selections are referenced from the ",
@@ -477,7 +507,8 @@ var uiMessages = map[string]uiStrings{
 		helpUsageBody:      "Explora traducciones abiertas por idioma y elige el orden canónico en Configuración → Fuente. Los subtítulos se muestran solo visualmente de forma predeterminada; activa \"Transmitir subtítulos en Morse\" para transmitirlos. Al cambiar esta opción, el capítulo activo se actualiza de inmediato con conexión y los demás capítulos en caché se actualizan al volver a descargarlos (sin conexión se conserva la versión en caché). Para el Leccionario Común Revisado, \"Incluir versículos opcionales\" se aplica por hilo (actualiza la lectura activa de inmediato con conexión y conserva la caché sin conexión).",
 		helpCopyrightTitle: "Derechos de autor y atribución",
 		helpCopyrightPre:   "Los textos provienen de ",
-		helpCopyrightPost:  " bajo licencias abiertas o Creative Commons (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd). Consulta el detalle de cada traducción en Fuentes para ver su atribución.",
+		helpCopyrightAnd:   " y ",
+		helpCopyrightPost:  " bajo licencias abiertas o Creative Commons (public, cc-by, cc-by-sa, cc-by-nc, cc-by-nc-sa, cc-by-nd, cc-by-nc-nd), así como licencias equivalentes cuyas restricciones se limitan a atribución, uso no comercial, sin obras derivadas o compartir igual (incluida GNU FDL 1.3 y términos similares). Consulta el detalle de cada traducción en Fuentes para ver su atribución.",
 		helpFiveDayPre:     "El plan de lectura bíblica de cinco días 2027 se ofrece por cortesía de Lower Light Publications / ",
 		helpFiveDayPost:    ".",
 		helpRCLPre:         "Las selecciones del Leccionario Común Revisado provienen de la ",
@@ -495,41 +526,38 @@ func getUIStrings(uiLang string) uiStrings {
 	return uiMessages["en"]
 }
 
-func (s *Server) buildBookOutlineNodes(workRef string, books []string, uiLang string) ([]map[string]any, error) {
+func chapterCountMap(infos []upstream.BookInfo) map[string]int {
+	counts := make(map[string]int, len(infos))
+	for _, b := range infos {
+		if b.ChapterCount > 0 {
+			counts[b.Code] = b.ChapterCount
+		}
+	}
+	return counts
+}
+
+func buildBookOutlineNodes(workRef string, books []string, counts map[string]int, uiLang string) []map[string]any {
 	nodes := make([]map[string]any, 0, len(books))
 	for _, book := range books {
 		if !bookCodeRe.MatchString(book) {
 			continue
 		}
-		node, err := s.buildBookOutlineNode(workRef, book, uiLang)
-		if err != nil {
-			return nil, err
-		}
-		nodes = append(nodes, node)
+		nodes = append(nodes, buildBookOutlineNode(workRef, book, counts, uiLang))
 	}
-	return nodes, nil
+	return nodes
 }
 
-func (s *Server) buildBookOutlineNode(trID, book, uiLang string) (map[string]any, error) {
-	var chapters []int
-	if data, ok := s.upstream.GetCachedBookUSX(trID, book); ok {
-		parsed, err := usx.ListChapters(data)
-		if err != nil {
-			log.Printf("outline parse failed for cached %s/%s (evicting cache): %v", trID, book, err)
-			s.upstream.EvictBook(trID, book)
-		} else {
-			chapters = parsed
-		}
-	}
-	if len(chapters) == 0 {
-		count := 1
+func buildBookOutlineNode(trID, book string, counts map[string]int, uiLang string) map[string]any {
+	count := counts[book]
+	if count <= 0 {
+		count = 1
 		if n, ok := canon.ChapterCount(book); ok {
 			count = n
 		}
-		chapters = make([]int, count)
-		for i := range count {
-			chapters[i] = i + 1
-		}
+	}
+	chapters := make([]int, count)
+	for i := range count {
+		chapters[i] = i + 1
 	}
 	children := make([]map[string]any, 0, len(chapters))
 	bookTitle := canon.BookName(book, uiLang)
@@ -550,7 +578,7 @@ func (s *Server) buildBookOutlineNode(trID, book, uiLang string) (map[string]any
 		"kind":     "group",
 		"title":    bookTitle,
 		"children": children,
-	}, nil
+	}
 }
 
 func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
@@ -579,40 +607,33 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m, err := s.upstream.GetManifest(r.Context())
+	entry, ok, err := s.upstream.LookupTranslation(r.Context(), trID)
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
 	}
-	if _, ok := m.Translations[trID]; !ok {
+	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "translation not found")
 		return
 	}
 
-	data, err := s.upstream.GetBookUSX(trID, book)
-	if err != nil {
-		writeUpstreamErr(w, err)
-		return
-	}
 	uiLang := requestLang(r)
 	docTitle := canon.ChapterTitle(book, chNum, uiLang)
 	keySectionHeadings := r.URL.Query().Get(pluginID+".keySectionHeadings") == "true"
-	doc, err := usx.AssembleChapter(pluginID, unitID, iso3To2(langPrefix(trID)), docTitle, data, usx.PassageRef{
-		Book:    book,
-		Chapter: chNum,
-	}, usx.AssembleOptions{KeySectionHeadings: keySectionHeadings})
-	if errors.Is(err, usx.ErrMalformedXML) || errors.Is(err, upstream.ErrMalformedContent) {
-		s.upstream.EvictBook(trID, book)
-		writeError(w, http.StatusBadGateway, "upstream_invalid_xml", "upstream USX document could not be parsed")
-		return
-	}
+	doc, err := s.upstream.AssembleChapter(r.Context(), trID, upstream.ChapterRequest{
+		PluginID: pluginID,
+		UnitID:   unitID,
+		Language: iso3To2(entry.Meta.Language),
+		Title:    docTitle,
+		Ref:      usx.PassageRef{Book: book, Chapter: chNum},
+		Options:  usx.AssembleOptions{KeySectionHeadings: keySectionHeadings},
+	})
 	if errors.Is(err, usx.ErrChapterNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "chapter not found")
 		return
 	}
 	if err != nil {
-		log.Printf("content assemble failed for %s: %v", unitID, err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to assemble chapter")
+		writeUpstreamErr(w, err)
 		return
 	}
 	writeJSONWithCT(w, http.StatusOK, "application/vnd.longmorse.doc+json", doc)
@@ -639,6 +660,8 @@ func (s *Server) handleHelp(w http.ResponseWriter, r *http.Request) {
 				"blocks": []map[string]any{
 					{"kind": "paragraph", "runs": []map[string]string{
 						{"kind": "text", "text": msg.helpCopyrightPre},
+						{"kind": "link", "text": "bible.helloao.org", "href": "https://bible.helloao.org/docs/reference/"},
+						{"kind": "text", "text": msg.helpCopyrightAnd},
 						{"kind": "link", "text": "fetch.bible", "href": "https://fetch.bible/access/manual/"},
 						{"kind": "text", "text": msg.helpCopyrightPost},
 					}},
@@ -659,15 +682,15 @@ func (s *Server) handleHelp(w http.ResponseWriter, r *http.Request) {
 	writeJSONWithETag(w, r, "application/vnd.longmorse.help+json", doc)
 }
 
-func (s *Server) buildLanguageNodes(m *upstream.Manifest, uiLang string) []map[string]any {
-	langOrder := s.sortedLanguages(m, uiLang)
+func (s *Server) buildLanguageNodes(cat catalogView, uiLang string) []map[string]any {
+	langOrder := s.sortedLanguages(cat, uiLang)
 	nodes := make([]map[string]any, 0, len(langOrder))
 	for _, langCode := range langOrder {
-		ids := s.orderedTranslations(m, langCode, false)
+		ids := s.orderedTranslations(cat, langCode, false)
 		if len(ids) == 0 {
 			continue
 		}
-		label := langLabel(m, langCode, uiLang)
+		label := langLabel(cat, langCode, uiLang)
 		nodes = append(nodes, map[string]any{
 			"id":           "lang:" + langCode,
 			"kind":         "group",
@@ -680,13 +703,13 @@ func (s *Server) buildLanguageNodes(m *upstream.Manifest, uiLang string) []map[s
 	return nodes
 }
 
-func (s *Server) buildTranslationNodes(m *upstream.Manifest, langCode, uiLang string, includeObsolete bool) []map[string]any {
-	ids := s.orderedTranslations(m, langCode, includeObsolete)
+func (s *Server) buildTranslationNodes(cat catalogView, langCode, uiLang string, includeObsolete bool) []map[string]any {
+	ids := s.orderedTranslations(cat, langCode, includeObsolete)
 	nodes := make([]map[string]any, 0, len(ids)+1)
 	for _, id := range ids {
-		nodes = append(nodes, translationBrowseNode(id, langCode, m.Translations[id], uiLang))
+		nodes = append(nodes, translationBrowseNode(id, langCode, cat.entries[id].Meta, uiLang))
 	}
-	if !includeObsolete && len(s.orderedTranslations(m, langCode, true)) > 0 {
+	if !includeObsolete && len(s.orderedTranslations(cat, langCode, true)) > 0 {
 		title := getUIStrings(uiLang).obsoleteGroupTitle
 		nodes = append(nodes, map[string]any{
 			"id":           "obsolete:" + langCode,
@@ -700,7 +723,7 @@ func (s *Server) buildTranslationNodes(m *upstream.Manifest, langCode, uiLang st
 	return nodes
 }
 
-func translationBrowseNode(id, langCode string, tr upstream.Translation, uiLang string) map[string]any {
+func translationBrowseNode(id, langCode string, tr upstream.CatalogTranslation, uiLang string) map[string]any {
 	title := tr.DisplayName(uiLang)
 	abbrev := tr.Abbrev(uiLang)
 	if abbrev == "" {
@@ -737,7 +760,7 @@ func translationBrowseNode(id, langCode string, tr upstream.Translation, uiLang 
 	}
 }
 
-func (s *Server) orderedTranslations(m *upstream.Manifest, langCode string, obsoleteOnly bool) []string {
+func (s *Server) orderedTranslations(cat catalogView, langCode string, obsoleteOnly bool) []string {
 	var promotedList []string
 	if s.promoted != nil {
 		promotedList = s.promoted[langCode]
@@ -747,23 +770,23 @@ func (s *Server) orderedTranslations(m *upstream.Manifest, langCode string, obso
 		promotedRank[id] = i
 	}
 	var ids []string
-	for id, tr := range m.Translations {
-		if langPrefix(id) != langCode {
+	for id, entry := range cat.entries {
+		if entry.Meta.Language != langCode {
 			continue
 		}
-		isObs := config.IsObsolete(tr.Year, tr.Tags)
+		isObs := config.IsObsolete(entry.Meta.Year, entry.Meta.Tags)
 		if obsoleteOnly != isObs {
 			continue
 		}
 		ids = append(ids, id)
 	}
 	slices.SortFunc(ids, func(a, b string) int {
-		return compareTranslations(a, b, promotedRank, m.Translations)
+		return compareTranslations(a, b, promotedRank, cat.entries)
 	})
 	return ids
 }
 
-func compareTranslations(a, b string, promotedRank map[string]int, trs map[string]upstream.Translation) int {
+func compareTranslations(a, b string, promotedRank map[string]int, trs map[string]upstream.RegistryEntry) int {
 	ra, oka := promotedRank[a]
 	rb, okb := promotedRank[b]
 	if oka != okb {
@@ -775,7 +798,7 @@ func compareTranslations(a, b string, promotedRank map[string]int, trs map[strin
 	if oka {
 		return ra - rb
 	}
-	ta, tb := trs[a], trs[b]
+	ta, tb := trs[a].Meta, trs[b].Meta
 	recA := slices.Contains(ta.Tags, "recommended")
 	recB := slices.Contains(tb.Tags, "recommended")
 	if recA != recB {
@@ -790,10 +813,12 @@ func compareTranslations(a, b string, promotedRank map[string]int, trs map[strin
 	return strings.Compare(ta.Name.English, tb.Name.English)
 }
 
-func (s *Server) sortedLanguages(m *upstream.Manifest, uiLang string) []string {
+func (s *Server) sortedLanguages(cat catalogView, uiLang string) []string {
 	seen := make(map[string]bool)
-	for id := range m.Translations {
-		seen[langPrefix(id)] = true
+	for _, entry := range cat.entries {
+		if entry.Meta.Language != "" {
+			seen[entry.Meta.Language] = true
+		}
 	}
 	langs := make([]string, 0, len(seen))
 	for l := range seen {
@@ -801,31 +826,29 @@ func (s *Server) sortedLanguages(m *upstream.Manifest, uiLang string) []string {
 	}
 	pref := getUIStrings(uiLang).preferredLang
 	slices.SortFunc(langs, func(a, b string) int {
-		if a == pref {
-			return -1
+		if ra, rb := langRank(a, pref), langRank(b, pref); ra != rb {
+			return ra - rb
 		}
-		if b == pref {
-			return 1
-		}
-		if a == "eng" {
-			return -1
-		}
-		if b == "eng" {
-			return 1
-		}
-		if a == "spa" {
-			return -1
-		}
-		if b == "spa" {
-			return 1
-		}
-		return strings.Compare(langLabel(m, a, uiLang), langLabel(m, b, uiLang))
+		return strings.Compare(langLabel(cat, a, uiLang), langLabel(cat, b, uiLang))
 	})
 	return langs
 }
 
-func langLabel(m *upstream.Manifest, code, uiLang string) string {
-	if l, ok := m.Languages[code]; ok {
+func langRank(code, pref string) int {
+	switch code {
+	case pref:
+		return 0
+	case "eng":
+		return 1
+	case "spa":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func langLabel(cat catalogView, code, uiLang string) string {
+	if l, ok := cat.langs[code]; ok {
 		if uiLang != "en" && strings.TrimSpace(l.Local) != "" {
 			return l.Local
 		}
@@ -834,13 +857,6 @@ func langLabel(m *upstream.Manifest, code, uiLang string) string {
 		}
 	}
 	return code
-}
-
-func langPrefix(id string) string {
-	if idx := strings.IndexByte(id, '_'); idx > 0 {
-		return id[:idx]
-	}
-	return id
 }
 
 func iso3To2(code string) string {
@@ -895,8 +911,14 @@ func writeUpstreamErr(w http.ResponseWriter, err error) {
 		return
 	}
 	if errors.Is(err, usx.ErrMalformedXML) || errors.Is(err, upstream.ErrMalformedContent) {
-		log.Printf("upstream malformed XML: %v", err)
-		writeError(w, http.StatusBadGateway, "upstream_invalid_xml", "upstream USX document could not be parsed")
+		log.Printf("upstream malformed content: %v", err)
+		writeError(w, http.StatusBadGateway, "upstream_invalid_content", "upstream content could not be parsed")
+		return
+	}
+	var httpErr *upstream.HTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode >= 400 && httpErr.StatusCode < 500 && httpErr.StatusCode != http.StatusTooManyRequests {
+		log.Printf("upstream client error: %v", err)
+		writeError(w, http.StatusBadGateway, "upstream_error", "upstream Bible provider rejected the request")
 		return
 	}
 	log.Printf("upstream unavailable: %v", err)

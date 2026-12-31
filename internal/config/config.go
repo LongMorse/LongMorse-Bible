@@ -5,7 +5,9 @@ package config
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -15,14 +17,20 @@ import (
 const (
 	// DefaultListenAddr is the default HTTP bind address for longmorse-bible.
 	DefaultListenAddr = ":8084"
-	// DefaultCacheDir is the default directory for cached manifest and USX book files.
+	// DefaultCacheDir is the default directory for cached manifest and scripture files.
 	DefaultCacheDir = "/tmp/longmorse-bible-cache"
-	// DefaultCacheMaxMB is the default LRU disk cache cap in megabytes.
+	// DefaultCacheMaxMB is the default content-tier LRU disk cache cap in megabytes.
 	DefaultCacheMaxMB = 256
-	// DefaultCacheMaxEntries is the default LRU disk cache entry cap.
-	DefaultCacheMaxEntries = 500
-	// DefaultUpstreamBaseURL is the live fetch.bible CDN base URL.
-	DefaultUpstreamBaseURL = "https://v1.fetch.bible"
+	// DefaultCacheMaxEntries is the default content-tier LRU disk cache entry cap.
+	DefaultCacheMaxEntries = 10000
+	// DefaultMetadataCacheMaxMB is the default metadata-tier LRU disk cache cap in megabytes.
+	DefaultMetadataCacheMaxMB = 32
+	// DefaultMetadataCacheMaxEntries is the default metadata-tier LRU disk cache entry cap.
+	DefaultMetadataCacheMaxEntries = 2000
+	// DefaultHelloAOBaseURL is the primary bible.helloao.org API base URL.
+	DefaultHelloAOBaseURL = "https://bible.helloao.org"
+	// DefaultFetchBibleBaseURL is the secondary fetch.bible CDN base URL.
+	DefaultFetchBibleBaseURL = "https://v1.fetch.bible"
 	// NonObsoleteMinYear is the minimum publication year for the default non-obsolete filter.
 	NonObsoleteMinYear = 1997
 )
@@ -43,21 +51,28 @@ var AllowedLicenses = map[string]bool{
 
 // Config holds runtime settings for longmorse-bible.
 type Config struct {
-	ListenAddr      string
-	CacheDir        string
-	CacheMaxBytes   int64
-	CacheMaxEntries int
-	UpstreamBaseURL string
+	ListenAddr              string
+	CacheDir                string
+	CacheMaxBytes           int64
+	CacheMaxEntries         int
+	MetadataCacheMaxBytes   int64
+	MetadataCacheMaxEntries int
+	HelloAOBaseURL          string
+	FetchBibleBaseURL       string
 }
 
 // DefaultConfig returns default settings overlaid with environment variables.
+// For source URLs, unset uses the default and an explicit empty string disables that source.
 func DefaultConfig() Config {
 	cfg := Config{
-		ListenAddr:      DefaultListenAddr,
-		CacheDir:        DefaultCacheDir,
-		CacheMaxBytes:   DefaultCacheMaxMB * 1024 * 1024,
-		CacheMaxEntries: DefaultCacheMaxEntries,
-		UpstreamBaseURL: DefaultUpstreamBaseURL,
+		ListenAddr:              DefaultListenAddr,
+		CacheDir:                DefaultCacheDir,
+		CacheMaxBytes:           DefaultCacheMaxMB * 1024 * 1024,
+		CacheMaxEntries:         DefaultCacheMaxEntries,
+		MetadataCacheMaxBytes:   DefaultMetadataCacheMaxMB * 1024 * 1024,
+		MetadataCacheMaxEntries: DefaultMetadataCacheMaxEntries,
+		HelloAOBaseURL:          DefaultHelloAOBaseURL,
+		FetchBibleBaseURL:       DefaultFetchBibleBaseURL,
 	}
 	if v := strings.TrimSpace(os.Getenv("LONGMORSE_BIBLE_LISTEN_ADDR")); v != "" {
 		cfg.ListenAddr = v
@@ -70,10 +85,42 @@ func DefaultConfig() Config {
 			cfg.CacheMaxBytes = mb * 1024 * 1024
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("LONGMORSE_BIBLE_UPSTREAM_URL")); v != "" {
-		cfg.UpstreamBaseURL = strings.TrimRight(v, "/")
+	if v, ok := os.LookupEnv("LONGMORSE_BIBLE_HELLOAO_URL"); ok {
+		cfg.HelloAOBaseURL = strings.TrimRight(strings.TrimSpace(v), "/")
+	}
+	if v, ok := os.LookupEnv("LONGMORSE_BIBLE_FETCHBIBLE_URL"); ok {
+		cfg.FetchBibleBaseURL = strings.TrimRight(strings.TrimSpace(v), "/")
 	}
 	return cfg
+}
+
+// Validate checks that at least one upstream source is enabled and all enabled URLs are valid http(s) URLs.
+func (c Config) Validate() error {
+	if c.HelloAOBaseURL == "" && c.FetchBibleBaseURL == "" {
+		return errors.New("at least one upstream source must be configured (LONGMORSE_BIBLE_HELLOAO_URL or LONGMORSE_BIBLE_FETCHBIBLE_URL)")
+	}
+	if c.HelloAOBaseURL != "" {
+		if err := validateSourceURL("LONGMORSE_BIBLE_HELLOAO_URL", c.HelloAOBaseURL); err != nil {
+			return err
+		}
+	}
+	if c.FetchBibleBaseURL != "" {
+		if err := validateSourceURL("LONGMORSE_BIBLE_FETCHBIBLE_URL", c.FetchBibleBaseURL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateSourceURL(name, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid %s: %w", name, err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("invalid %s: must be an http or https URL with a host", name)
+	}
+	return nil
 }
 
 // LoadPromoted parses the embedded promoted translation ordering table.
@@ -107,12 +154,10 @@ func AllLicensesAllowed(licenses []string) bool {
 }
 
 // IsObsolete reports whether a translation is excluded by the default non-obsolete filter
-// matching fetch.bible's "Hide obsolete" option (tags "niche"/"archaic" or year < 1997).
+// (tags "niche"/"archaic" or non-zero year < 1997). Translations with year == 0 are kept
+// unless tagged "niche" or "archaic".
 func IsObsolete(year int, tags []string) bool {
 	if year > 0 && year < NonObsoleteMinYear {
-		return true
-	}
-	if year == 0 {
 		return true
 	}
 	return slices.ContainsFunc(tags, func(t string) bool {
