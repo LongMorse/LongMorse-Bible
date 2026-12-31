@@ -128,6 +128,10 @@ func assertHealthAndManifest(t *testing.T, srv http.Handler) string {
 	if !strings.Contains(mRec.Body.String(), `"id":"bible"`) {
 		t.Fatalf("manifest missing bible id: %s", mRec.Body.String())
 	}
+	if !strings.Contains(mRec.Body.String(), `"canon":{"affectsOutline":true`) ||
+		!strings.Contains(mRec.Body.String(), `"visibleForWork":{"canonicalWorkId":"bible-usx"}`) {
+		t.Fatalf("manifest canon setting missing affectsOutline/visibleForWork: %s", mRec.Body.String())
+	}
 	r304 := httptest.NewRequest(http.MethodGet, "/v1/manifest", nil)
 	r304.Header.Set("If-None-Match", mRec.Header().Get("ETag"))
 	m304 := httptest.NewRecorder()

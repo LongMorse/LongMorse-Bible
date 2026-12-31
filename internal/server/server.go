@@ -122,10 +122,12 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 			"type": "object",
 			"properties": map[string]any{
 				"canon": map[string]any{
-					"type":    "enum",
-					"scope":   "thread",
-					"label":   map[string]string{"en": "Canon", "es": "Canon"},
-					"default": canon.Default,
+					"type":           "enum",
+					"scope":          "thread",
+					"label":          map[string]string{"en": "Canon", "es": "Canon"},
+					"default":        canon.Default,
+					"visibleForWork": map[string]string{"canonicalWorkId": canonicalWorkID},
+					"affectsOutline": true,
 					"options": []map[string]any{
 						{"value": canon.Protestant, "label": map[string]string{"en": "Protestant (66)", "es": "Protestante (66)"}},
 						{"value": canon.Catholic, "label": map[string]string{"en": "Catholic (73)", "es": "Católico (73)"}},
