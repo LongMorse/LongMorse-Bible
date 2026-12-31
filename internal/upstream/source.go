@@ -80,8 +80,11 @@ type Source interface {
 type SourceCatalog struct {
 	SourceID     string
 	Translations map[string]CatalogTranslation
-	Languages    map[string]Language
-	Lang2to3     map[string]string
+	// LicenseNull holds entries whose upstream license was null/missing so Registry
+	// can keep them when another source supplies an allowed license for the same ID.
+	LicenseNull map[string]CatalogTranslation
+	Languages   map[string]Language
+	Lang2to3    map[string]string
 }
 
 // CatalogTranslation is the source-agnostic metadata for one translation.
